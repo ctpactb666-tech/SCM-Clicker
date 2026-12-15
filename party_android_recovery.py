@@ -83,7 +83,8 @@ class RecoveryStore:
         """Internal only; caller MUST authenticate source password and target Telegram,
         verify both accounts and sanctions, and arrange old-account notification.
         """
-        if source_uid <= 0 or target_uid <= 0 or source_uid == target_uid:
+        if (type(source_uid) is not int or type(target_uid) is not int or
+                not 0 < source_uid < 2**63 or not 0 < target_uid < 2**63 or source_uid == target_uid):
             raise RecoveryError('invalid_target')
         with self.store._write() as conn:
             return self.begin_in_transaction(conn,source_uid,target_uid,generation)
@@ -92,7 +93,7 @@ class RecoveryStore:
         # Caller holds the same native-auth write transaction used to consume
         # the verified target Telegram proof.
         if (type(source_uid) is not int or type(target_uid) is not int or
-                source_uid<=0 or target_uid<=0 or source_uid==target_uid):
+                not 0 < source_uid < 2**63 or not 0 < target_uid < 2**63 or source_uid==target_uid):
             raise RecoveryError('invalid_target')
         now = self.store.clock()
         reason, current_generation = self.account_state(conn,source_uid)

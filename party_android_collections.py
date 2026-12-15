@@ -273,6 +273,193 @@ class Collections:
                 return {'participants': roster_projection(db,rows,staff=role in ('admin','superadmin'))}
         if role not in ('admin', 'superadmin'):
             raise ChatError('forbidden', 403)
+        if action == 'broadcast_upload_authorize':
+            if role!='superadmin': raise ChatError('forbidden',403)
+            return {'uid':uid}
+        if action == 'broadcast_saved_media':
+            if role!='superadmin': raise ChatError('forbidden',403)
+            with Database() as db:
+                return {'media':[kind for kind in ('photo','video','document') if db.get_setting('update_broadcast_'+kind,'')]}
+        if action == 'broadcast_send':
+            import hashlib
+            from handlers import broadcast_recipient_ids
+            from models import ParticipantRole, Settings
+            mode,body=data.get('mode'),data.get('text')
+            if mode not in ('normal','update') or not isinstance(body,str) or not body.strip() or len(body)>3000 or data.get('confirm') is not True:
+                raise ChatError('invalid_request',400)
+            if mode=='update' and role!='superadmin': raise ChatError('forbidden',403)
+            with Database() as db:
+                db._lock_primary_collection_capacity()
+                live_uid,live_role,_=self.actor(db.db.connection(),token)
+                if live_uid!=uid or live_role not in ('admin','superadmin') or mode=='update' and live_role!='superadmin':
+                    raise ChatError('forbidden',403)
+                media={}
+                attachment=data.get('attachment')
+                if attachment is not None:
+                    if live_role!='superadmin' or not isinstance(attachment,str) or len(attachment)!=32 or any(ch not in '0123456789abcdef' for ch in attachment): raise ChatError('invalid_attachment',400)
+                    stored=db.get_setting(f'android_broadcast_attachment_{uid}_{attachment}','')
+                    if not stored: raise ChatError('invalid_attachment',409)
+                    item=json.loads(stored)
+                    media={item['kind']:item['file_id']}
+                if data.get('saved_media') is True:
+                    if attachment is not None: raise ChatError('invalid_attachment',400)
+                    if mode!='update': raise ChatError('invalid_request',400)
+                    media={kind:db.get_setting('update_broadcast_'+kind,'') or None for kind in ('photo','video','document')}
+                    if not any(media.values()): raise ChatError('no_saved_media',409)
+                recipients=broadcast_recipient_ids(db.get_participants_by_role(ParticipantRole.PENDING))
+                if data.get('recipients')!=len(recipients): raise ChatError('audience_changed',409)
+                if len(recipients)>200: raise ChatError('use_telegram_for_large_broadcast',409)
+                key='android_broadcast_'+hashlib.sha256((mode+'\\n'+body.strip()).encode()).hexdigest()[:40]
+                if db.db.query(Settings).filter_by(key=key).first(): raise ChatError('broadcast_already_claimed',409)
+                db.db.add(Settings(key=key,value='claimed'))
+                db._android_collection_audit(uid,'broadcast_send',0,0,{'mode':mode,'recipients':len(recipients)})
+                db.db.commit()
+            return {'mode':mode,'text':body.strip(),'recipients':recipients,'claim':key,'media':media}
+        if action == 'broadcast_status':
+            import hashlib
+            from models import Settings
+            mode,body=data.get('mode'),data.get('text')
+            if mode not in ('normal','update') or not isinstance(body,str) or not body.strip() or len(body)>3000:
+                raise ChatError('invalid_request',400)
+            if mode=='update' and role!='superadmin': raise ChatError('forbidden',403)
+            key='android_broadcast_'+hashlib.sha256((mode+'\\n'+body.strip()).encode()).hexdigest()[:40]
+            with Database() as db:
+                row=db.db.query(Settings).filter_by(key=key).first()
+                if not row: return {'status':'not_started'}
+                if row.value=='claimed': return {'status':'claimed'}
+                return json.loads(row.value)
+        if action == 'broadcast_preview':
+            from handlers import broadcast_recipient_ids
+            from models import ParticipantRole
+            mode=data.get('mode')
+            if mode not in ('normal','update'): raise ChatError('invalid_request',400)
+            if mode=='update' and role!='superadmin': raise ChatError('forbidden',403)
+            with Database() as db:
+                recipients=broadcast_recipient_ids(db.get_participants_by_role(ParticipantRole.PENDING))
+            return {'mode':mode,'recipients':len(recipients),'destinations':['welcome','broadcast'] if mode=='normal' else ['nickname']}
+        if action == 'invite_by_id':
+            target=data.get('uid')
+            if type(target) is not int or not 0<target<2**52 or data.get('confirm') is not True:
+                raise ChatError('invalid_request',400)
+            from handlers import get_welcome_chat_id
+            from account_access import access_reason
+            chat=get_welcome_chat_id()
+            if not chat: raise ChatError('not_configured',409)
+            with Database() as db:
+                db._lock_primary_collection_capacity()
+                live_uid,live_role,_=self.actor(db.db.connection(),token)
+                if live_uid!=uid or live_role not in ('admin','superadmin'): raise ChatError('forbidden',403)
+                if access_reason(db.db,target): raise ChatError('target_blocked',409)
+                db._android_collection_audit(uid,'invite_by_id',0,target,{})
+                db.db.commit()
+            return {'uid':target,'chat':chat}
+        if action == 'telegram_binding_save':
+            if role != 'superadmin': raise ChatError('forbidden',403)
+            if data.get('confirm') is not True: raise ChatError('confirmation_required',400)
+            from handlers import ROOM_BINDING_KINDS
+            from models import Settings, CollectionSlot
+            from config import config
+            kind,chat,topic=data.get('kind'),data.get('chat'),data.get('topic')
+            if not isinstance(kind,str) or kind not in ROOM_BINDING_KINDS or type(chat) is not int or not -(2**52)<chat<0 or type(topic) is not int or not 0<topic<2**31:
+                raise ChatError('invalid_binding',400)
+            with Database() as db:
+                db._lock_primary_collection_capacity()
+                live_uid,live_role,_=self.actor(db.db.connection(),token)
+                if live_uid!=uid or live_role!='superadmin': raise ChatError('forbidden',403)
+                slot=db.db.query(CollectionSlot).filter_by(slot_number=2).with_for_update().first()
+                if kind=='welcome' and db.is_collection_roster_open(1): raise ChatError('round_open',409)
+                if kind=='collection_two' and slot and slot.status=='open': raise ChatError('round_open',409)
+                def number(key,default=None):
+                    try: return int(db._primary_live_setting(key) or default)
+                    except (ValueError,TypeError): return None
+                primary=(number('welcome_chat_id',config.REQUIRED_CHAT_ID_INT),number('welcome_topic_id',config.TOPIC_ID))
+                secondary=(slot.chat_id,slot.topic_id) if slot else (number('collection_two_chat_id'),number('collection_two_topic_id'))
+                if kind=='collection_two' and (chat,topic)==primary or kind=='welcome' and (chat,topic)==secondary:
+                    raise ChatError('duplicate_topic',409)
+                cfg=ROOM_BINDING_KINDS[kind]
+                for key,value in ((cfg['chat_key'],str(chat)),(cfg['topic_key'],str(topic))):
+                    row=db.db.query(Settings).filter_by(key=key).first()
+                    if row is None: db.db.add(Settings(key=key,value=value))
+                    else: row.value=value
+                if kind=='collection_two':
+                    if slot is None:
+                        slot=CollectionSlot(slot_number=2)
+                        db.db.add(slot)
+                    slot.chat_id=chat
+                    slot.topic_id=topic
+                db._android_collection_audit(uid,'telegram_binding',0,0,{'kind':kind,'chat':chat,'topic':topic})
+                db.db.commit()
+                for key in (cfg['chat_key'],cfg['topic_key']): Database._settings_cache.pop(key,None)
+            return {'ok':True,'kind':kind,'chat':chat,'topic':topic}
+        if action == 'telegram_binding_preview':
+            if role != 'superadmin': raise ChatError('forbidden',403)
+            from handlers import ROOM_BINDING_KINDS, get_welcome_chat_id, get_welcome_topic_id, get_collection_two_topic
+            kind=data.get('kind')
+            chat=data.get('chat')
+            topic=data.get('topic')
+            if not isinstance(kind,str) or kind not in ROOM_BINDING_KINDS or type(chat) is not int or not -(2**52)<chat<0 or type(topic) is not int or not 0<topic<2**31:
+                raise ChatError('invalid_binding',400)
+            with Database() as db:
+                if kind=='welcome' and db.is_collection_roster_open(1):
+                    raise ChatError('round_open',409)
+                if kind=='collection_two':
+                    slot=db.get_collection_slot(2)
+                    if slot and slot.status=='open': raise ChatError('round_open',409)
+                if kind=='collection_two' and (chat,topic)==(get_welcome_chat_id(),get_welcome_topic_id()):
+                    raise ChatError('duplicate_topic',409)
+                if kind=='welcome' and (chat,topic)==get_collection_two_topic():
+                    raise ChatError('duplicate_topic',409)
+            return {'kind':kind,'chat':chat,'topic':topic}
+        if action == 'telegram_bindings':
+            if role != 'superadmin': raise ChatError('forbidden',403)
+            from handlers import (get_required_chat_id, get_welcome_chat_id,
+                get_welcome_topic_id, get_collection_two_topic,
+                get_broadcast_pin_chat_id, get_broadcast_pin_topic_id,
+                get_nickname_chat_id, get_nickname_topic_id,
+                get_giveaway_chat_id, get_giveaway_topic_id,
+                get_plus_points_chat_id, get_plus_points_topic_id)
+            second_chat, second_topic = get_collection_two_topic()
+            return {'subscription_chat':get_required_chat_id(),
+                'primary':{'chat':get_welcome_chat_id(),'topic':get_welcome_topic_id()},
+                'secondary':{'chat':second_chat,'topic':second_topic},
+                'broadcast':{'chat':get_broadcast_pin_chat_id(),'topic':get_broadcast_pin_topic_id()},
+                'nickname':{'chat':get_nickname_chat_id(),'topic':get_nickname_topic_id()},
+                'giveaway':{'chat':get_giveaway_chat_id(),'topic':get_giveaway_topic_id()},
+                'points':{'chat':get_plus_points_chat_id(),'topic':get_plus_points_topic_id()}}
+        if action == 'activity_gate_set':
+            if role != 'superadmin': raise ChatError('forbidden',403)
+            from handlers import get_welcome_chat_id
+            if not get_welcome_chat_id(): raise ChatError('not_configured',409)
+            if data.get('confirm') is not True or type(data.get('enabled')) is not bool:
+                raise ChatError('invalid_request',400)
+            return {'enabled':data['enabled']}
+        if action == 'activity_checkins':
+            from handlers import get_welcome_chat_id, now_local
+            chat_id = get_welcome_chat_id()
+            if not chat_id:
+                raise ChatError('not_configured',409)
+            page = data.get('page',0)
+            if type(page) is not int or not 0 <= page <= 100000:
+                raise ChatError('invalid_page',400)
+            with Database() as db:
+                ids = sorted(set(db.get_today_checkin_user_ids(chat_id,now_local().strftime('%Y-%m-%d'))))
+                members = {m.user_id:m for m in db.get_all_chat_members_activity(chat_id)}
+                pages = max(1,(len(ids)+49)//50)
+                page = min(page,pages-1)
+                rows = [{'id':i,'name':getattr(members.get(i),'full_name',None),
+                         'username':getattr(members.get(i),'username',None)}
+                        for i in ids[page*50:(page+1)*50]]
+            return {'rows':rows,'page':page,'pages':pages,'total':len(ids)}
+        if action == 'activity_summary':
+            from handlers import (get_welcome_chat_id, get_activity_stats,
+                get_activity_module_enabled, is_checkin_gate_enabled)
+            chat_id = get_welcome_chat_id()
+            if not chat_id:
+                raise ChatError('not_configured',409)
+            summary, _ = get_activity_stats(chat_id)
+            return {'summary': summary.replace('*',''),
+                'activity_enabled':get_activity_module_enabled(),
+                'gate_enabled':is_checkin_gate_enabled()}
         if action == 'points_list':
             from party_android_points import points_list
             with Database() as db: return points_list(db, data)
@@ -350,7 +537,7 @@ class Collections:
                     raise ChatError('forbidden', 403) from exc
                 except ValueError as exc:
                     raise ChatError(str(exc), 409) from exc
-            if action in ('live_settings','live_announcement','live_payment'):
+            if action in ('live_settings','live_announcement','live_payment','live_republish'):
                 from party_android_management import live
                 return live(db,uid,slot,action,data)
             if action in ('wizard_preview','wizard_save') or (action=='open_round' and slot==1):
@@ -433,6 +620,8 @@ class Collections:
                         expected_amount=amount,android_rounds=rounds,android_actor=uid,android_status=status)
                     return {'ok':True, **moved}
                 raise ChatError('unknown_action',404)
+            except PermissionError as exc:
+                raise ChatError('forbidden',403) from exc
             except ValueError as exc:
                 raise ChatError(str(exc),409) from exc
 
@@ -441,10 +630,10 @@ async def notify(result, action):
     from config import config
     from aiogram import Bot
     from handlers import safe_send_message, update_party_slots_message, update_collection_two_slots_message
-    if action == 'live_announcement':
+    if action in ('live_announcement','live_republish'):
         from handlers import publish_current_scm_announcement
         async with Bot(token=config.BOT_TOKEN).context() as bot:
-            status=await publish_current_scm_announcement(bot,result['slot'],force=True)
+            status=await publish_current_scm_announcement(bot,result['slot'],force=True,expected_round=result['round'])
         return {'publication':status}
     if action == 'test_to_real':
         from handlers import resolve_chat_id
@@ -539,6 +728,21 @@ async def notify(result, action):
             if not result.get('unregistered'):
                 delivery['user_notified'] = bool(await safe_send_message(bot,abs(result['user_id'] if action=='move' else result['uid']),msg,parse_mode=None))
         except Exception: log.exception('Native collection notification failed')
+        if action in ('block','unblock'):
+            from handlers import get_required_chat_id
+            from db_offload import run_background_db
+            def announcement_target():
+                with Database() as db:
+                    p=db.get_participant(result['uid'])
+                    return f'{p.game_nickname or p.name or result["uid"]} · тег {p.game_tag or "—"}' if p else f'Telegram ID {result["uid"]}'
+            delivery['group_notified']=False
+            try:
+                group=await run_background_db(get_required_chat_id)
+                target=await run_background_db(announcement_target)
+                status='⛔ Доступ к SCM заблокирован' if action=='block' else '✅ Доступ к SCM восстановлен'
+                if group:
+                    delivery['group_notified']=bool(await safe_send_message(bot,group,f'{status}.\nПользователь: {target}\nПричина: {result.get("reason", "")}',parse_mode=None))
+            except Exception: log.exception('Native security group notification failed')
         try:
             first = await update_party_slots_message(bot)
             second = await update_collection_two_slots_message(bot)
@@ -595,17 +799,143 @@ def install_routes(app):
             for task in pending: task.cancel()
             await asyncio.gather(*pending,return_exceptions=True)
     app.on_cleanup.append(drain_invites)
+    async def deliver_broadcast(result):
+        from aiogram import Bot
+        from config import config
+        from handlers import send_broadcast_message, get_welcome_chat_id, get_welcome_topic_id, get_nickname_chat_id, get_nickname_topic_id, get_broadcast_pin_chat_id, get_broadcast_pin_topic_id
+        from database import Database
+        from models import Settings
+        def persist_delivery(payload):
+            with Database() as db:
+                row=db.db.query(Settings).filter_by(key=result['claim']).first()
+                if row is None: raise RuntimeError('missing broadcast claim')
+                row.value=json.dumps(payload)
+                db.db.commit()
+        sent=0
+        destinations=[]
+        failures={}
+        try:
+            async with Bot(token=config.BOT_TOKEN).context() as bot:
+                for index,target in enumerate(result['recipients'],1):
+                    sent+=int(await send_broadcast_message(bot,target,result['text'],delivery_failures=failures,**result.get('media',{})))
+                    if index%10==0:
+                        await run_background_db(persist_delivery,{'status':'running','sent':sent,'processed':index,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.progress')
+                    await asyncio.sleep(.05)
+                rooms=[(get_welcome_chat_id(),get_welcome_topic_id()),(get_broadcast_pin_chat_id(),get_broadcast_pin_topic_id())] if result['mode']=='normal' else [(get_nickname_chat_id(),get_nickname_topic_id())]
+                for chat,topic in dict.fromkeys(rooms):
+                    if chat:
+                        ok=await send_broadcast_message(bot,chat,result['text'],message_thread_id=topic,**result.get('media',{}))
+                        destinations.append({'chat':chat,'topic':topic,'sent':ok})
+            payload={'ok':True,'status':'completed','sent':sent,'total':len(result['recipients']),'destinations':destinations}
+            await run_background_db(persist_delivery,payload,operation_label='android.broadcast.result')
+            return payload
+        except (Exception, asyncio.CancelledError) as exc:
+            log.warning('Native broadcast delivery incomplete: %s',type(exc).__name__)
+            try:
+                await run_background_db(persist_delivery,{'status':'incomplete','sent':sent,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.incomplete')
+            except Exception: log.exception('Could not persist broadcast outcome')
+            if isinstance(exc,asyncio.CancelledError): raise
+            return {'status':'incomplete'}
+    async def broadcast_upload(req):
+        from aiogram import Bot
+        from aiogram.types import BufferedInputFile
+        from config import config
+        def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
+        if not enabled(): return reply({'error':'unavailable'},503)
+        auth=req.headers.get('Authorization','')
+        token=auth[7:] if auth.startswith('Bearer ') else ''
+        try: actor=await run_background_db(service.call,token,'broadcast_upload_authorize',{},operation_label='android.broadcast.upload_auth')
+        except ChatError as exc: return reply({'error':exc.code},exc.status)
+        if req.content_length is None or not 0<req.content_length<=8*1024*1024:
+            return reply({'error':'invalid_size'},400)
+        kind=req.query.get('kind')
+        if kind not in ('photo','video','document'): return reply({'error':'invalid_kind'},400)
+        try:
+            content=await req.read()
+            if not content: return reply({'error':'empty_file'},400)
+            name=req.query.get('name','attachment').replace('/','_').replace(chr(92),'_')[:120]
+            async with Bot(token=config.BOT_TOKEN).context() as bot:
+                file=BufferedInputFile(content,filename=name)
+                if kind=='photo':
+                    msg=await bot.send_photo(actor['uid'],file,caption='Предпросмотр вложения рассылки')
+                    file_id=msg.photo[-1].file_id
+                elif kind=='video':
+                    msg=await bot.send_video(actor['uid'],file,caption='Предпросмотр вложения рассылки')
+                    file_id=msg.video.file_id
+                else:
+                    msg=await bot.send_document(actor['uid'],file,caption='Предпросмотр вложения рассылки')
+                    file_id=msg.document.file_id
+            import uuid
+            attachment=uuid.uuid4().hex
+            def store_attachment():
+                with Database() as db:
+                    db.set_setting(f"android_broadcast_attachment_{actor['uid']}_{attachment}",json.dumps({'kind':kind,'file_id':file_id}))
+            await run_background_db(store_attachment,operation_label='android.broadcast.upload_store')
+            return reply({'kind':kind,'attachment':attachment})
+        except Exception:
+            log.exception('Broadcast attachment upload failed')
+            return reply({'error':'upload_failed'},502)
     async def endpoint(req):
         def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return reply({'error':'unavailable'},503)
         action=req.match_info['action']
-        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
+        if action not in ('game_profiles','game_profile_create','game_profile_switch','staff_inbox','overlay_schedule','invite_status','invite_game','invite_by_id','broadcast_preview','broadcast_send','broadcast_status','broadcast_saved_media','wallet','roster','public_roster','round_details','eligibility','audit','remove','move','guest_offer','guest_e','guest_pass','block','unblock','settings','find_participant','manual_add','threshold','guest_config','test_to_real','cancel_round','finish_round','random_draw','open_preview','open_round','wizard_preview','wizard_save','users','staff_list','staff_role','staff_contact_get','staff_contact_set','telegram_bindings','telegram_binding_preview','telegram_binding_save','activity_summary','activity_checkins','activity_gate_set','shortlist','shortlist_history','shortlist_mark','live_settings','live_announcement','live_payment','live_republish','collector_get','collector_set','points_list','scm_stats','event_roster','event_applications','event_review','event_finish'): return reply({'error':'unknown_action'},404)
         if req.content_length is None or req.content_length>8192: return reply({'error':'invalid_request'},400)
         auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
         try: data=await req.json()
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
-        try: result=await run_background_db(service.call,token,action,data,operation_label=f"android.collections.{action}")
+        try: result=await run_background_db(service.call,token,'telegram_binding_preview' if action=='telegram_binding_save' else action,data,operation_label=f"android.collections.{action}")
         except ChatError as exc: return reply({'error':exc.code},exc.status)
+        if action == 'broadcast_send':
+            task=asyncio.create_task(deliver_broadcast(result))
+            invite_tasks.add(task)
+            task.add_done_callback(invite_tasks.discard)
+            return reply({'ok':True,'status':'claimed'},202)
+        if action == 'invite_by_id':
+            from aiogram import Bot
+            from config import config
+            from datetime import datetime, timedelta, timezone
+            try:
+                async with Bot(token=config.BOT_TOKEN).context() as bot:
+                    link=await bot.create_chat_invite_link(result['chat'],member_limit=1,expire_date=datetime.now(timezone.utc)+timedelta(hours=1))
+                    try:
+                        await bot.send_message(result['uid'],"Вас пригласили в группу SCM Party!\n"+link.invite_link,parse_mode=None)
+                    except Exception:
+                        return reply({'ok':True,'delivered':False,'link':link.invite_link,'expires_in':3600})
+                return reply({'ok':True,'delivered':True})
+            except Exception:
+                log.exception('Native invite link creation failed')
+                return reply({'error':'invite_failed'},502)
+        if action in ('telegram_binding_preview','telegram_binding_save'):
+            from aiogram import Bot
+            from config import config
+            try:
+                async with Bot(token=config.BOT_TOKEN).context() as bot:
+                    chat=await bot.get_chat(result['chat'])
+                    me=await bot.get_me()
+                    member=await bot.get_chat_member(chat.id,me.id)
+                    if chat.type!='supergroup' or not chat.is_forum or member.status not in ('administrator','creator'):
+                        return reply({'error':'invalid_forum_or_bot_permissions'},409)
+                    result['title']=chat.title
+                    result['forum_verified']=True
+                    result['topic_verified']=False
+            except Exception:
+                return reply({'error':'telegram_validation_failed'},502)
+            if action=='telegram_binding_save':
+                try: result=await run_background_db(service.call,token,action,data,operation_label='android.collections.binding_save')
+                except ChatError as exc: return reply({'error':exc.code},exc.status)
+            return reply(result)
+        if action == 'activity_gate_set':
+            from handlers import apply_checkin_gate_state, is_checkin_gate_enabled
+            from aiogram import Bot
+            from config import config
+            try:
+                async with Bot(token=config.BOT_TOKEN).context() as bot:
+                    await apply_checkin_gate_state(bot,result['enabled'])
+            except Exception:
+                log.exception('Activity gate transition incomplete')
+                return reply({'error':'gate_transition_failed_check_status'},502)
+            return reply({'ok':True,'gate_enabled':is_checkin_gate_enabled()})
         if action == 'invite_game':
             task=asyncio.create_task(deliver_invite(dict(result)))
             invite_tasks.add(task);task.add_done_callback(invite_tasks.discard)
@@ -638,10 +968,11 @@ def install_routes(app):
             except Exception:
                 log.exception('Native block clicker sync failed; durable reconciliation remains pending')
                 result['clicker_sync']=False
-        if action in ('remove','move','guest_e','guest_pass','block','unblock','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','live_announcement'):
+        if action in ('remove','move','guest_e','guest_pass','block','unblock','manual_add','threshold','guest_config','cancel_round','finish_round','random_draw','live_announcement','live_republish'):
             try: result['delivery']=await notify(result,action)
             except Exception:
                 log.exception('Native collection Telegram effects failed after commit')
                 result['delivery']={'user_notified':False,'board_refresh':False}
         return reply(result)
+    app.router.add_post('/api/party/android/broadcast/upload',broadcast_upload)
     app.router.add_post('/api/party/android/collections/{action}',endpoint)

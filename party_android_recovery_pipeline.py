@@ -31,10 +31,14 @@ def run_internal_migration(store, clicker_engine, migration_id, *,
         primary_coverage=primary_coverage, clicker_coverage=clicker_coverage)
     def verify_before_revoke(conn, ids):
         from party_android_recovery_checkpoint import move_once
-        from party_android_recovery_barrier import _lock
+        from party_android_recovery_barrier import BARRIERS, _lock
         move_once(conn, migration_id, *ids, coverage=primary_coverage, verify_only=True)
         with clicker_engine.begin() as clicker_conn:
             _lock(clicker_conn, ids, wait=False)
+            barriers = dict(clicker_conn.execute(select(BARRIERS.c.user_id, BARRIERS.c.migration_id)
+                .where(BARRIERS.c.user_id.in_(ids))).all())
+            if barriers != {uid: migration_id for uid in ids}:
+                raise MigrationJournalError('barrier_incomplete')
             move_once(clicker_conn, migration_id, *ids, coverage=clicker_coverage,
                       profile_table='clicker_accounts', verify_only=True)
     revoked = revoke_after_move(store, migration_id,

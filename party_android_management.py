@@ -20,6 +20,7 @@ def directory(db, actor, action, data):
     from receipt_discipline import staff_setting, staff_values
     from utils import invalidate_dynamic_admin_cache
     try:
+        if action not in ('users','staff_list','staff_role'): raise ChatError('unknown_action',404)
         db._lock_primary_collection_capacity()
         db._android_check_receipt_admin(actor)
         protected = set(config.ADMIN_IDS) | set(SCM_ROOT_ADMINS)
@@ -31,11 +32,21 @@ def directory(db, actor, action, data):
             query = data.get('query')
             if query is not None: query = string(query,80)
             rows, page, pages, total = db.get_admin_user_directory_page(section,page,20,query)
-            blocked = {r[0] for r in db.db.query(BotUserBlock.user_id).filter(BotUserBlock.user_id.in_([abs(p.user_id) for p in rows])).all()}
-            return dict(page=page,pages=pages,total=total,rows=[dict(uid=p.user_id,nick=p.game_nickname,tag=p.game_tag,name=p.name,username=p.username,blocked=abs(p.user_id) in blocked,role='superadmin' if abs(p.user_id) in config.ADMIN_IDS else 'admin' if str(abs(p.user_id)) in ids else 'user') for p in rows])
+            blocked = dict(db.db.query(BotUserBlock.user_id, BotUserBlock.admin_id).filter(BotUserBlock.user_id.in_([abs(p.user_id) for p in rows])).all())
+            details = {}
+            if actor in config.ADMIN_IDS and blocked:
+                keys = {f"manual_bot_block_reason:{uid}": uid for uid in blocked}
+                for key, raw in db.db.query(Settings.key, Settings.value).filter(Settings.key.in_(keys)).all():
+                    try:
+                        value = json.loads(raw or "{}")
+                        if isinstance(value, dict) and isinstance(value.get("reason"), str):
+                            details[keys[key]] = value["reason"][:500]
+                    except (ValueError, TypeError):
+                        pass
+            return dict(page=page,pages=pages,total=total,rows=[dict(uid=p.user_id,nick=p.game_nickname,tag=p.game_tag,name=p.name,username=p.username,blocked=abs(p.user_id) in blocked,**(dict(block_reason=details.get(abs(p.user_id),''),block_actor=blocked.get(abs(p.user_id)),can_unblock=abs(p.user_id) in blocked and (blocked[abs(p.user_id)]==actor or (blocked[abs(p.user_id)] or 0)<=0)) if actor in config.ADMIN_IDS else {}),role='superadmin' if abs(p.user_id) in config.ADMIN_IDS else 'admin' if str(abs(p.user_id)) in ids else 'user') for p in rows])
         if actor not in config.ADMIN_IDS: raise ChatError('forbidden',403)
         if action == 'staff_list':
-            return dict(superadmins=sorted(config.ADMIN_IDS),moderators=sorted(int(x) for x in ids if x.isascii() and x.isdigit() and int(x)>0 and int(x) not in config.ADMIN_IDS))
+            return dict(superadmins=sorted(config.ADMIN_IDS),moderators=sorted({int(x) for x in ids if x.isascii() and x.isdigit() and int(x)>0 and int(x) not in config.ADMIN_IDS}))
         target=number(data.get('uid'))
         from party_android_recovery_barrier import guard_writes, WriteBarrierError
         try:
@@ -104,6 +115,10 @@ def live(db, actor, slot, action, data):
             return dict(slot=slot,round=rnd or '',revision=revision,open=opened,can_edit_announcement=can_edit,can_edit_payment=not payment_reason,locked_reason=locked_reason,payment_locked_reason=payment_reason,**current)
         if locked_reason: raise ValueError(locked_reason)
         if data.get('confirm') is not True or data.get('round')!=rnd or data.get('revision')!=revision: raise ChatError('stale_selection',409)
+        if action=='live_republish':
+            db._android_collection_audit(actor,action,slot,0,{})
+            db.db.commit()
+            return dict(ok=True,slot=slot,round=rnd)
         vals={}
         if action=='live_announcement':
             start=string(data.get('time'),5); body=string(data.get('announcement'),2400)
@@ -112,7 +127,8 @@ def live(db, actor, slot, action, data):
                 now=datetime.now(ZoneInfo(config.BOT_TIMEZONE)).replace(tzinfo=None)
                 hour,minute=map(int,start.split(':')); when=now.replace(hour=hour,minute=minute,second=0,microsecond=0)
                 if when<=now: when+=timedelta(days=1)
-                vals=dict(party_time=start,party_date=f'Сегодня в {start} (МСК)',party_datetime=when.isoformat(),party_announce_text=body)
+                day_label='Сегодня' if when.date()==now.date() else 'Завтра'
+                vals=dict(party_time=start,party_date=f'{day_label} в {start} (МСК)',party_datetime=when.isoformat(),party_announce_text=body)
             else: raw.update(start_time=start,announcement_text=body)
             detail=dict(previous_time=current['time'],time=start)
         elif action=='live_payment':

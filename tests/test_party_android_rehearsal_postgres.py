@@ -10,6 +10,32 @@ from pathlib import Path
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from party_android_rehearsal_restore import restore
+from combined_backup import SQLITE_MEMBER
+
+
+class RestoreDestinationGuardTests(unittest.TestCase):
+    def test_existing_database_and_sidecars_are_preserved(self):
+        url = "postgresql://localhost/scm_rehearsal_guard_test"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "restored.db"
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                with self.subTest(suffix=suffix):
+                    existing = output.with_name(output.name + suffix)
+                    existing.write_bytes(b"existing data")
+                    with self.assertRaisesRegex(ValueError, "output_already_exists"):
+                        restore(Path(directory) / "missing.zip", url, output)
+                    self.assertEqual(existing.read_bytes(), b"existing data")
+                    existing.unlink()
+
+    def test_non_rehearsal_database_rejected_before_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for url in ("postgresql://localhost/scm_production",
+                        "postgresql://remote.example/scm_rehearsal_test",
+                        "postgresql://localhost/scm_rehearsal_test?host=remote.example"):
+                with self.subTest(url=url):
+                    with self.assertRaisesRegex(ValueError, "isolated_postgresql_required"):
+                        restore(root / "missing.zip", url, root / "restored.db")
 
 
 @unittest.skipUnless(os.getenv("SCM_RESTORE_TEST_URL"), "isolated PostgreSQL fixture required")
@@ -43,9 +69,9 @@ class RestorePostgresTests(unittest.TestCase):
                             ("restore_account", dict(id=41, balance=1009358)),
                             ("restore_ledger", dict(id=9, account_id=999 if bad else 41, amount=773)),
                         ):
-                            entry = member(name + ".jsonl", (json.dumps(row) + "\n").encode())
+                            entry = member("bot/tables/" + name + ".jsonl", (json.dumps(row) + "\n").encode())
                             tables.append(dict(entry, name=name, schema="public", columns=list(row), rows=1))
-                        archive.writestr("manifest.json", json.dumps(dict(format="SCM_COMBINED_BACKUP_V1", bot=dict(dialect="postgresql", tables=tables), clicker=member("clicker.db", source.read_bytes()))))
+                        archive.writestr("manifest.json", json.dumps(dict(format="SCM_COMBINED_BACKUP_V1", bot=dict(dialect="postgresql", tables=tables), clicker=member(SQLITE_MEMBER, source.read_bytes()))))
                     return path
                 output = root / "restored.db"
                 from sqlalchemy.exc import IntegrityError

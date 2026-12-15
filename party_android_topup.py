@@ -6,7 +6,7 @@ from party_android_chat import ChatError
 def check_round(db,uid,profile,rnd,slot=None):
     db._android_guest_identity(uid,profile)
     slot=slot or db.get_collection_slot(2)
-    db._android_check_round(2,rnd,slot)
+    db._android_check_round(2,rnd,slot,required=True)
     if not slot or slot.status!='open' or slot.mode=='test': raise ValueError('Сбор №2 закрыт или тестовый')
     db._ensure_collection_receipt_window(2,slot)
     entry=db.get_collection_entry(2,profile)
@@ -52,7 +52,7 @@ def row(db,t,rnd):
 def guard_upload(db,slot,profile,t,args):
     uid,rnd,draft=args
     _,entry=check_round(db,uid,profile,rnd,slot)
-    if not t or t.user_id!=profile or t.role!=entry.role or t.status not in ('awaiting_receipt','rejected') or db._second_proof_deadline_passed(t.created_at) or fingerprint(db,t,rnd)!=draft:
+    if not t or t.collection_id!=slot.id or t.user_id!=profile or t.role!=entry.role or t.status not in ('awaiting_receipt','rejected') or db._second_proof_deadline_passed(t.created_at) or fingerprint(db,t,rnd)!=draft:
         raise ValueError('Докупка изменилась или срок чека истёк')
 
 
@@ -111,9 +111,9 @@ def staff(db,uid,action,data):
             return {'round':rnd,'receipts':[dict(row(db,t,rnd),receipt_token=db.collection_two_topup_token(t)) for t in db.get_collection_two_topups(status='pending_review') if t.receipt_file_id][:100]}
         tid,proof=data.get('topup_id'),data.get('receipt_token')
         if type(tid) is not int or not 0<tid<2**31 or not isinstance(rnd,str) or not rnd or not isinstance(proof,str) or not re.fullmatch(r'[a-f0-9]{16}',proof): raise ChatError('invalid_confirmation')
-        db._android_check_round(2,rnd,slot)
+        db._android_check_round(2,rnd,slot,required=True)
         t=db.get_collection_two_topup(tid)
-        if not t or t.status!='pending_review' or not t.receipt_file_id or db.collection_two_topup_token(t)!=proof: raise ValueError('Чек изменился')
+        if not t or t.collection_id!=slot.id or t.status!='pending_review' or not t.receipt_file_id or db.collection_two_topup_token(t)!=proof: raise ValueError('Чек изменился')
         if action=='topup_media': return t.receipt_file_id
         if action!='topup_review' or data.get('confirm') is not True or type(data.get('approve')) is not bool: raise ChatError('invalid_confirmation')
         db.db.rollback()

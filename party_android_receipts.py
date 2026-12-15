@@ -122,6 +122,9 @@ class Receipts:
             except ValueError as e: raise ChatError(str(e),409) from e
             return {'ok':True,'admin':d.admin_id,'level':d.level,'points_removed':d.points,'new':d.new}
         if action == 'archive_media':
+            with Database() as db:
+                try: db._android_check_receipt_admin(uid)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
             aid=data.get('id')
             if type(aid) is not int or not 0<aid<2**31: raise ChatError('invalid_request')
             with Database() as db:
@@ -129,6 +132,9 @@ class Receipts:
                 if not row or not row.receipt_file_id: raise ChatError('not_found',404)
                 return row.receipt_file_id
         if action == 'archive':
+            with Database() as db:
+                try: db._android_check_receipt_admin(uid)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
             before=data.get('before',2**63-1)
             if type(before) is not int or not 0<before<2**63: raise ChatError('invalid_request')
             with Database() as db:
@@ -163,6 +169,9 @@ class Receipts:
                 return p.receipt_file_id
         if action == 'pending':
             with Database() as db:
+                try: db._android_check_receipt_admin(uid)
+                except PermissionError as exc: raise ChatError('forbidden',403) from exc
+            with Database() as db:
                 rnd=db.android_round_token(slot)
                 if not rnd or not db.is_collection_roster_open(slot): return {'round':rnd,'receipts':[]}
                 candidates=db.get_pending_receipts() if slot==1 else db.get_collection_entries(2)
@@ -182,6 +191,8 @@ class Receipts:
             raise ChatError('invalid_confirmation')
         if action=='review' and (data.get('confirm') is not True or type(data.get('approve')) is not bool): raise ChatError('invalid_confirmation')
         with Database() as db:
+            try: db._android_check_receipt_admin(uid)
+            except PermissionError as exc: raise ChatError('forbidden',403) from exc
             if db.android_round_token(slot)!=rnd or not db.is_collection_roster_open(slot): raise ChatError('stale_selection',409)
             p=db.get_participant(target) if slot==1 else db.get_collection_entry(slot,target)
             if not p or not hmac.compare_digest(proof_token(db,slot,p),proof): raise ChatError('stale_selection',409)

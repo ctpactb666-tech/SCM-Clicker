@@ -89,9 +89,9 @@ def stage_sanction(db, uid, actor):
     key=f"manual_sanction_pending:{uid}"
     row=session.query(Settings).filter_by(key=key).first()
     if row is None:
-        session.add(Settings(key=key,value=generation))
+        session.add(Settings(key=key,value="reset:"+str(time.time_ns())))
     else:
-        row.value=generation
+        row.value="reset:"+str(time.time_ns())
 
 
 def mark_release(session, uid):

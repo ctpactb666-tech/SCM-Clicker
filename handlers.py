@@ -1878,6 +1878,79 @@ async def private_bot_membership_changed(event: types.ChatMemberUpdated):
 group_router = Router()
 
 
+# Deployment policy: explicit owner-authorized chat/owner pairs, no chat commands.
+# SCM_IMMUNITY_OWNER_PAIRS=-1001234567890:123456789
+def scm_immunity_configured_owner(chat_id):
+    for entry in os.getenv("SCM_IMMUNITY_OWNER_PAIRS", "").split(","):
+        chat, sep, owner = entry.strip().partition(":")
+        if sep and chat == str(chat_id) and owner.isdigit():
+            return owner
+    return ""
+
+
+@group_router.chat_member(F.chat.type == "supergroup")
+async def scm_immunity_membership(event: types.ChatMemberUpdated):
+    member = event.new_chat_member
+    user = member.user
+    if member.status not in (ChatMemberStatus.RESTRICTED, ChatMemberStatus.KICKED):
+        return
+    if user.is_bot or not is_super_admin(user.id):
+        return
+    chat_id = event.chat.id
+    owner_id = scm_immunity_configured_owner(chat_id)
+    if not str(owner_id).isdigit():
+        return
+    try:
+        owner = await event.bot.get_chat_member(chat_id, int(owner_id))
+        if owner.status != ChatMemberStatus.CREATOR:
+            return
+        me = await event.bot.get_me()
+        if event.from_user.id == me.id or event.from_user.id == owner.user.id:
+            return
+        rights = await event.bot.get_chat_member(chat_id, me.id)
+        if not getattr(rights, "can_restrict_members", False):
+            return
+        current = await event.bot.get_chat_member(chat_id, user.id)
+        if current.status != member.status or not is_super_admin(user.id):
+            return
+        # Persist a cooldown before attempting a write, avoiding moderation loops.
+        key = f"scm_immunity_last_{chat_id}_{user.id}"
+        now = int(datetime.now().timestamp())
+        def claim_cooldown():
+            with Database() as db:
+                db._lock_primary_collection_capacity()
+                if now - int(db.get_setting(key, "0") or "0") < 60:
+                    return False
+                db.set_setting(key, str(now))
+                return True
+        if not await _run_bot_db(claim_cooldown):
+            return
+        if member.status == ChatMemberStatus.KICKED:
+            ok = await event.bot.unban_chat_member(chat_id, user.id, only_if_banned=True)
+        else:
+            chat = await event.bot.get_chat(chat_id)
+            if chat.permissions is None:
+                return
+            ok = await event.bot.restrict_chat_member(
+                chat_id, user.id, permissions=chat.permissions,
+                use_independent_chat_permissions=True)
+        if not ok:
+            return
+        logging.info("SCM immunity restored chat=%s user=%s actor=%s status=%s",
+                     chat_id, user.id, event.from_user.id, member.status)
+        await event.bot.send_message(chat_id,
+            "🛡 SCM SECURITY | ИММУНИТЕТ\n"
+            f"👤 Пользователь: {user.full_name}\n"
+            "👑 Статус: суперадминистратор SCM\n"
+            "⚠️ Обнаружена попытка блокировки.\n"
+            "🔓 Блокировка автоматически снята.\n"
+            "📜 Для повторной блокировки требуется личное разрешение Павла Дурова. 😉",
+            parse_mode=None)
+    except Exception:
+        logging.exception("SCM immunity failed chat=%s user=%s", chat_id, user.id)
+
+
+
 # ===== ПРОВЕРКА СВОЕЙ ЗАПИСИ В ДВУХ СБОРАХ (ГРУППА И ЛИЧКА) =====
 # Telegram BotCommand accepts Latin identifiers only. The Cyrillic /пати and
 # so /пати is recognized by an exact text filter, not Command().
@@ -11650,7 +11723,7 @@ def build_scm_announcement_public_text(db, slot: int, body: str, time_hhmm: str)
     )
 
 
-async def publish_current_scm_announcement(bot, slot: int, *, force: bool = False) -> str:
+async def publish_current_scm_announcement(bot, slot: int, *, force: bool = False, expected_round=None) -> str:
     """Post the fresh announcement first, track its ID, then remove the old one.
 
     Returns replaced/published/not_active/delete_failed; a Telegram failure
@@ -11675,6 +11748,10 @@ async def publish_current_scm_announcement(bot, slot: int, *, force: bool = Fals
                 raw_msg_id = collection.announcement_message_id
                 old_chat = chat_id
                 active = collection.status == "open"
+            if expected_round is not None:
+                from collector_config import collector_round_token
+                if not active or collector_round_token(db, slot) != expected_round:
+                    return "not_active"
             old_id = int(raw_msg_id) if str(raw_msg_id).isdecimal() and int(raw_msg_id) > 0 else None
             if not force and not active and not old_id:
                 return "not_active"
@@ -11701,7 +11778,16 @@ async def publish_current_scm_announcement(bot, slot: int, *, force: bool = Fals
             raise ValueError("Telegram не принял новый анонс; прежний сохранён") from exc
         try:
             with Database() as db:
+                if expected_round is not None:
+                    from collector_config import collector_round_token
+                    current = db.get_collection_slot(2) if slot == 2 else None
+                    still_open = (db.get_setting("collection_open", "0") == "1" if slot == 1
+                                  else current is not None and current.status == "open")
+                    if not still_open or collector_round_token(db, slot) != expected_round:
+                        raise ValueError("Сбор изменился во время публикации")
                 if slot == 1:
+                    if expected_round is not None and (get_welcome_chat_id(), get_welcome_topic_id()) != (chat_id, topic_id):
+                        raise ValueError("Привязка топика изменилась при публикации")
                     db.set_setting("announcement_message_id", str(sent.message_id))
                     db.set_setting("announcement_chat_id", str(chat_id))
                 else:
@@ -13059,17 +13145,22 @@ async def admin_bot_user_action_confirm(callback: CallbackQuery, state: FSMConte
             target += f" · тег {target_tag}"
         details = f"Причина: {reason}\n{actor_role}: {actor_name}"
         dm_ok = await safe_send_message(callback.bot, user_id,
-            f"⛔ Ваш доступ ко всем SCM-играм заблокирован. Обе заявки, Е, пропуска и игровой прогресс аннулированы.\n{details}", parse_mode=None)
-        group_id = get_required_chat_id()
+            f"⛔ Ваш доступ ко всем сервисам SCM заблокирован. Обе заявки, Е, пропуска и игровой прогресс аннулированы.\n{details}", parse_mode=None)
+        group_id = get_nickname_chat_id()
+        topic_id = get_nickname_topic_id()
         group_ok = False
-        if group_id:
-            group_ok = await safe_send_message(callback.bot, group_id,
-                f"⛔ Доступ ко всем SCM-играм заблокирован.\nПользователь: {target}\n{details}",
-                parse_mode=None)
+        if group_id and topic_id:
+            try:
+                await callback.bot.send_message(group_id,
+                    f"⛔ Доступ ко всем сервисам SCM заблокирован.\nПользователь: {target}\n{details}",
+                    message_thread_id=topic_id, parse_mode=None)
+                group_ok = True
+            except Exception:
+                logger.exception("Nickname topic block notification failed")
         if not dm_ok:
             clicker_warning += "\n⚠️ Личное уведомление не доставлено."
         if not group_ok:
-            clicker_warning += "\n⚠️ Уведомление в общей группе не доставлено."
+            clicker_warning += "\n⚠️ Уведомление в топике «Ники и теги» не доставлено."
     if action == "block" and not success:
         clicker_warning += "\nПользователь уже был заблокирован; повторное уведомление не отправлено."
     text = (
@@ -13516,20 +13607,14 @@ async def handle_admin_paginated_list_nav_btn(message: Message):
     new_page = current_page - 1 if message.text == "◀️ Пред" else current_page + 1
     await render_fn(message, real_user_id, new_page)
 
-@router.message(F.text.in_({"🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки"}))
-async def handle_checkin_gate_toggle_btn(message: Message):
-    """Enable/disable writing restriction; leave daily check-in tracking running."""
-    if not is_admin(message.from_user.id):
-        return
-    real_user_id = message.from_user.id
-    new_state = not is_checkin_gate_enabled()
+async def apply_checkin_gate_state(bot, new_state: bool):
     if new_state and not get_activity_module_enabled():
         # The barrier needs active group middleware and scheduled check-ins.
         set_activity_module_enabled(True)
     set_checkin_gate_enabled(new_state)
     if new_state:
         # Make today's button available immediately, not hours later.
-        await maybe_post_daily_checkin(message.bot)
+        await maybe_post_daily_checkin(bot)
     else:
         # Stop and withdraw yesterday's/earlier live controls; do not leave
         # clickable check-in buttons running while the switch is disabled.
@@ -13537,11 +13622,21 @@ async def handle_checkin_gate_toggle_btn(message: Message):
             old_chat, old_message = await _run_bot_db(_clear_disabled_checkin_message)
             if old_chat and str(old_message).isdigit() and int(old_message) > 0:
                 try:
-                    await message.bot.delete_message(old_chat, int(old_message))
+                    await bot.delete_message(old_chat, int(old_message))
                 except Exception:
                     logger.debug("Could not remove disabled check-in message %s", old_message)
         except Exception:
             logger.exception("Unable to clear disabled check-in announcement")
+
+
+@router.message(F.text.in_({"🔒 Включить барьер до отметки", "🔓 Выключить барьер до отметки"}))
+async def handle_checkin_gate_toggle_btn(message: Message):
+    """Enable/disable writing restriction; leave daily check-in tracking running."""
+    if not is_admin(message.from_user.id):
+        return
+    real_user_id = message.from_user.id
+    new_state = not is_checkin_gate_enabled()
+    await apply_checkin_gate_state(message.bot, new_state)
     temp_data.setdefault(real_user_id, {})['admin_back_target'] = 'manage_users'
     chat_id = get_welcome_chat_id()
     if not chat_id:
@@ -23563,7 +23658,7 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
         "nick": data.get("invite_collector_nick"),
         "tag": data.get("invite_collector_tag"),
     }
-    try:
+    def load_batch():
         with Database() as db:
             batch = db.start_collection_two_game_invites(collector)
             entries = db.get_collection_two_invite_recipients(
@@ -23571,7 +23666,15 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
                 and collector["user_id"] > 0 else None
             )
             names = {p.user_id: p.display_name or str(p.user_id) for p in entries}
-        pending = [uid for uid in batch["recipients"] if uid not in batch["attempted"] or uid in batch["failed"]]
+        return batch, names
+
+    def mark_attempt(uid, result=None):
+        with Database() as db:
+            return db.mark_collection_two_invite_attempt(uid, result=result)
+
+    try:
+        batch, names = await _run_bot_db(load_batch)
+        pending = [uid for uid in batch["recipients"] if uid not in batch.get("skipped", []) and (uid not in batch["attempted"] or uid in batch["failed"])]
     except (ValueError, TypeError, KeyError) as exc:
         await answer(str(exc)[:180], show_alert=True)
         return
@@ -23584,15 +23687,13 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
     failed_now = []
     for uid in pending:
         try:
-            with Database() as db:
-                claimed = db.mark_collection_two_invite_attempt(uid)
+            claimed = await _run_bot_db(mark_attempt, uid)
             if not claimed:
                 continue
             ok = await send_collector_invite_to_participant(
                 bot, uid, collector, collection_slot=2
             )
-            with Database() as db:
-                db.mark_collection_two_invite_attempt(uid, result=ok)
+            await _run_bot_db(mark_attempt, uid, ok)
             if ok:
                 delivered_now += 1
             else:
@@ -23602,7 +23703,7 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
             failed_now.append(names.get(uid, str(uid)))
 
     group_result = "Публикация в топик №2 уже запрошена ранее."
-    try:
+    def claim_post():
         with Database() as db:
             post = db.claim_collection_two_game_post()
             if post:
@@ -23619,7 +23720,14 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
                 }
                 slot = db.get_collection_slot(2)
                 time_label = json.loads(slot.settings_json or "{}").get("start_time", "")
-        if post:
+                return post, names_by_role, time_label
+            return None
+
+    try:
+        publication = await _run_bot_db(claim_post)
+        if publication:
+            post, names_by_role, time_label = publication
+            chat_id, topic_id, _ = post
             lines = ["🔵 СБОР №2 ГОТОВ — ВХОДИМ В ИГРУ!", ""]
             for role, title in (
                 ("donat", "🎫 Дилеры"), ("ruby", "💎 Спонсоры"), ("guest", "🎲 Гости")
@@ -23649,8 +23757,10 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
                     ), parse_mode=None,
                 )
                 if index == len(pages) - 1:
-                    with Database() as db:
-                        db.record_collection_two_game_post(sent.message_id)
+                    def record_post(message_id):
+                        with Database() as db:
+                            db.record_collection_two_game_post(message_id)
+                    await _run_bot_db(record_post, sent.message_id)
             group_result = "✅ Список и кнопка входа опубликованы только в топике №2."
     except Exception as exc:
         logger.exception("Could not publish collection 2 game-entry message")
@@ -23660,9 +23770,11 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
             "автоматически заблокирована для защиты от дублей."
         )
 
-    with Database() as db:
-        slot = db.get_collection_slot(2)
-        current = json.loads(slot.settings_json or "{}").get("game_invitation", {}) if slot else {}
+    def load_summary():
+        with Database() as db:
+            slot = db.get_collection_slot(2)
+            return json.loads(slot.settings_json or "{}").get("game_invitation", {}) if slot else {}
+    current = await _run_bot_db(load_summary)
     await clear()
     total = len(current.get("recipients", []))
     delivered = len(current.get("delivered", []))
@@ -23670,8 +23782,9 @@ async def _dispatch_second_invites(bot, data, answer, report, clear):
     unresolved = len(current.get("attempted", [])) - delivered - failed
     summary = (
         f"🎮 Сбор №2 — приглашения\n\n"
-        f"📨 Доставлено: {delivered} из {total}\n"
+        f"📨 Доставлено: {delivered} из {total - len(current.get('skipped', []))}\n"
         f"❌ Не доставлено: {failed}\n"
+        f"👤 Без Telegram: {len(current.get('skipped', []))}\n"
         f"⚠️ Незавершённых попыток: {unresolved}\n"
         f"В этом запуске отправлено: {delivered_now}\n\n"
         f"{group_result}"
@@ -23737,7 +23850,7 @@ async def invsel_send(callback: CallbackQuery, state: FSMContext, *, from_ready=
 
 async def _dispatch_primary_invites(bot, data, answer, report, clear):
     collector_id = data.get('invite_collector_id')
-    candidates = get_invite_recipient_candidates(collector_id)
+    candidates = await _run_bot_db(get_invite_recipient_candidates, collector_id)
     if not candidates:
         await answer("❌ Некого приглашать", show_alert=True)
         return
@@ -23776,9 +23889,11 @@ async def _dispatch_primary_invites(bot, data, answer, report, clear):
         ok = await send_collector_invite_to_participant(bot, uid, collector)
         if ok:
             success_count += 1
-            with Database() as db:
-                for profile_id in recipient_profiles[uid]:
-                    db.update_participant(profile_id, {'invite_sent': True})
+            def mark_delivered(profile_ids):
+                with Database() as db:
+                    for profile_id in profile_ids:
+                        db.update_participant(profile_id, {'invite_sent': True})
+            await _run_bot_db(mark_delivered, recipient_profiles[uid])
         else:
             failed_names.append(recipient_names.get(uid, str(uid)))
         # Дублируем тем же приглашением в личные уведомления самого Clicker -
@@ -23789,16 +23904,19 @@ async def _dispatch_primary_invites(bot, data, answer, report, clear):
 
     # Готовый список с кнопкой "Войти в игру" - отдельным новым сообщением в
     # группу (тема приветствия/анонса), а не в то же сообщение анонса.
-    welcome_chat_id = get_welcome_chat_id()
+    welcome_chat_id = await _run_bot_db(get_welcome_chat_id)
     if welcome_chat_id:
-        with Database() as db:
-            eligible = db.get_eligible_participants()
-            if db.get_setting("collection_test_mode", "0") == "1":
-                eligible = [p for p in db.get_current_collection_roster(1)
-                            if p.role == ParticipantRole.GUEST or
-                            (p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
-                             and p.approved_at is not None)]
-            party_time = db.get_setting('party_time', '')
+        def load_roster():
+            with Database() as db:
+                eligible = db.get_eligible_participants()
+                if db.get_setting("collection_test_mode", "0") == "1":
+                    eligible = [p for p in db.get_current_collection_roster(1)
+                                if p.role == ParticipantRole.GUEST or
+                                (p.role in (ParticipantRole.DONAT, ParticipantRole.RUBY)
+                                 and p.approved_at is not None)]
+                party_time = db.get_setting('party_time', '')
+            return eligible, party_time
+        eligible, party_time = await _run_bot_db(load_roster)
         donat_names = [sanitize_text(p.name) for p in eligible if p.role == ParticipantRole.DONAT]
         ruby_names = [sanitize_text(p.name) for p in eligible if p.role == ParticipantRole.RUBY]
         guest_names = [sanitize_text(p.name) for p in eligible if p.role == ParticipantRole.GUEST]
@@ -23837,19 +23955,22 @@ async def _dispatch_primary_invites(bot, data, answer, report, clear):
         lines.append("Если его нет у вас в друзьях - добавьте в друзья в игре!")
         group_text = "\n".join(lines)
         try:
+            welcome_topic_id = await _run_bot_db(get_welcome_topic_id)
             await bot.send_message(
                 welcome_chat_id, group_text,
-                message_thread_id=get_welcome_topic_id(),
+                message_thread_id=welcome_topic_id,
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text=config.GAME_BUTTON_TEXT, url=config.GAME_LINK)]
                 ]),
                 parse_mode="Markdown"
             )
-            with Database() as db:
-                db.record_primary_game_invitation(
-                    str(data["invite_round_token"]), chat_id=welcome_chat_id,
-                    topic_id=get_welcome_topic_id(),
-                )
+            def record_publication():
+                with Database() as db:
+                    db.record_primary_game_invitation(
+                        str(data["invite_round_token"]), chat_id=welcome_chat_id,
+                        topic_id=welcome_topic_id,
+                    )
+            await _run_bot_db(record_publication)
             # The scheduler persists across restarts and validates this round's token.
         except Exception as e:
             logger.warning(f"Не удалось опубликовать готовый список с кнопкой Войти в игру в группу: {e}")

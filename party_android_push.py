@@ -1,6 +1,7 @@
 """Opt-in FCM HTTP v1 delivery. Generic payloads; authoritative inbox remains in SCM."""
 import asyncio
 import logging
+import json
 import os
 import re
 import time
@@ -28,7 +29,7 @@ def install(md):
 def configured():
     return (os.getenv('SCM_PARTY_FCM_ENABLED') == '1' and
             bool(re.fullmatch(r'[a-z][a-z0-9-]{4,62}', os.getenv('SCM_PARTY_FCM_PROJECT',''))) and
-            bool(os.getenv('GOOGLE_APPLICATION_CREDENTIALS')))
+            bool(os.getenv('SCM_PARTY_FCM_CREDENTIALS_JSON') or os.getenv('GOOGLE_APPLICATION_CREDENTIALS')))
 
 
 @contextmanager
@@ -51,6 +52,27 @@ def device_batch(engine, after=''):
                                  .order_by(DEVICE.c.installation).limit(BATCH)))
 
 
+def security_events(conn, uid, session_hash, now):
+    """Only active requests for a currently trusted, session-bound installation."""
+    from party_android_store import SESSIONS, SESSION_DEVICES
+    from party_android_trusted_devices import DEVICES
+    from party_android_device_approval import APPROVALS, TTL
+    trusted=SESSIONS.join(SESSION_DEVICES, SESSIONS.c.token_hash==SESSION_DEVICES.c.token_hash).join(
+        DEVICES, (DEVICES.c.user_id==SESSIONS.c.user_id) &
+        (DEVICES.c.generation==SESSIONS.c.generation) &
+        (DEVICES.c.fingerprint==SESSION_DEVICES.c.fingerprint))
+    rows=conn.execute(select(APPROVALS.c.request_id, APPROVALS.c.expires_at).select_from(
+        trusted.join(APPROVALS, (APPROVALS.c.user_id==SESSIONS.c.user_id) &
+        (APPROVALS.c.generation==SESSIONS.c.generation))).where(
+        SESSIONS.c.token_hash==session_hash, SESSIONS.c.user_id==uid,
+        SESSION_DEVICES.c.user_id==uid, SESSIONS.c.expires>now,
+        DEVICES.c.revoked_at.is_(None), APPROVALS.c.state=='waiting',
+        APPROVALS.c.code_hash.is_(None), APPROVALS.c.expires_at>now,
+        APPROVALS.c.device_key_hash!=DEVICES.c.fingerprint).order_by(APPROVALS.c.expires_at.asc())).all()
+    return [dict(id='security:'+r.request_id,kind='security',created=r.expires_at-TTL,
+                 expires=r.expires_at,read=False) for r in rows]
+
+
 def claim(engine, installation, now=None, actor=None, live=None):
     from party_android_chat import DEVICE, PUSH_LOG, ChatError, actor_by_hash
     from party_android_notifications import handle, live_events
@@ -68,6 +90,8 @@ def claim(engine, installation, now=None, actor=None, live=None):
             return None
         feed=handle(conn,uid,role in ('admin','superadmin'),now,'notifications',{},live=live_events if actor is actor_by_hash else live)
         events=list(feed['notifications'])
+        if actor is actor_by_hash:
+            events=security_events(conn,uid,d['session_hash'],now)+events
         if actor is actor_by_hash and feed['settings'].get('updates',True):
             from models import Settings
             published=conn.scalar(select(Settings.__table__.c.value).where(Settings.__table__.c.key=='android_public_version'))
@@ -82,7 +106,7 @@ def claim(engine, installation, now=None, actor=None, live=None):
             events.extend(dict(id='staff_done:'+key.split(':',1)[1],kind='staff_done',created=now,expires=now+300,read=False) for key in previous if key not in active)
         for event in events:
             # Never replay historical inbox on first registration. An active reminder can still arrive.
-            if event['read'] or event['expires']<=now or (event['created']<d['updated'] and event['kind'] not in ('reminder','staff_receipt','staff_done','invite')): continue
+            if event['read'] or event['expires']<=now or (event['created']<d['updated'] and event['kind'] not in ('reminder','staff_receipt','staff_done','invite','security')): continue
             if event['kind']=='update' and event['version_code']<=d['version_code']: continue
             where=(PUSH_LOG.c.installation==installation,PUSH_LOG.c.event==event['id'])
             old=conn.execute(select(PUSH_LOG).where(*where)).mappings().first()
@@ -112,7 +136,7 @@ def payload(job, now=None):
     # No UID, room, sender or message text in FCM. Client fetches inbox with its own session.
     now=time.time() if now is None else now
     ttl=max(0,min(300,int(job['expires']-now)))
-    return {'message':{'token':job['token'],'data':{'type':'refresh','event':job['event'],'sound':'1' if job['sound'] else '0'},
+    return {'message':{'token':job['token'],'data':{'type':'refresh','event':'security_refresh' if job['kind']=='security' else job['event'],'sound':'1' if job['sound'] else '0'},
         'android':{'priority':'HIGH','ttl':f'{ttl}s'}}}
 
 
@@ -124,7 +148,16 @@ class FCM:
         import google.auth
         from google.auth.transport.requests import Request
         if self.credentials is None:
-            self.credentials,_=google.auth.default(scopes=['https://www.googleapis.com/auth/firebase.messaging'])
+            scopes=['https://www.googleapis.com/auth/firebase.messaging']
+            raw=os.getenv('SCM_PARTY_FCM_CREDENTIALS_JSON')
+            if raw:
+                from google.oauth2 import service_account
+                info=json.loads(raw)
+                if info.get('type')!='service_account' or info.get('project_id')!=os.environ['SCM_PARTY_FCM_PROJECT'] or info.get('token_uri')!='https://oauth2.googleapis.com/token':
+                    raise ValueError('Invalid FCM service account configuration')
+                self.credentials=service_account.Credentials.from_service_account_info(info,scopes=scopes)
+            else:
+                self.credentials,_=google.auth.default(scopes=scopes)
         if not self.credentials.valid:
             self.credentials.refresh(Request())
         return self.credentials.token
@@ -132,6 +165,7 @@ class FCM:
         if job['expires']<=time.time(): return 'failed'
         try:
             token=await asyncio.to_thread(self.access_token)
+            if job['expires']<=time.time(): return 'failed'
             project=os.environ['SCM_PARTY_FCM_PROJECT']
             async with http.post(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send',
                 headers={'Authorization':'Bearer '+token},json=payload(job),allow_redirects=False) as r:

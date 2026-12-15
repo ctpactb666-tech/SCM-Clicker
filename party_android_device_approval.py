@@ -27,6 +27,10 @@ def install(metadata):
         Column('state', String(16), nullable=False))
 
 APPROVALS = install(PENDING.metadata)
+# Optional display metadata; existing approval rows remain unchanged.
+APPROVAL_LABELS = Table('party_android_device_approval_labels', PENDING.metadata,
+    Column('request_id', String(32), primary_key=True),
+    Column('label', String(100), nullable=False))
 
 class DeviceApprovalError(Exception):
     pass
@@ -50,7 +54,7 @@ class DeviceApprovals:
         with self.store._write() as conn:
             return self.begin_in_transaction(conn,uid,generation,device_key_hash)
 
-    def begin_in_transaction(self,conn,uid,generation,device_key_hash):
+    def begin_in_transaction(self,conn,uid,generation,device_key_hash,label=None):
         if type(uid) is not int or uid<=0 or not isinstance(generation,str):
             raise DeviceApprovalError('invalid_identity')
         if not isinstance(device_key_hash,str) or len(device_key_hash)!=64 or any(c not in '0123456789abcdef' for c in device_key_hash):
@@ -60,11 +64,16 @@ class DeviceApprovals:
         now=self.store.clock()
         conn.execute(delete(APPROVALS).where(APPROVALS.c.expires_at<=now, unfrozen(APPROVALS.c.user_id)))
         conn.execute(delete(APPROVALS).where(APPROVALS.c.user_id==uid,APPROVALS.c.device_key_hash==device_key_hash))
+        conn.execute(delete(APPROVAL_LABELS).where(~APPROVAL_LABELS.c.request_id.in_(select(APPROVALS.c.request_id))))
         if conn.scalar(select(func.count()).select_from(APPROVALS))>=MAX_PENDING:
             raise DeviceApprovalError('busy')
         request_id=secrets.token_hex(16)
         conn.execute(insert(APPROVALS).values(request_id=request_id,user_id=uid,generation=generation,
             device_key_hash=device_key_hash,expires_at=now+TTL,attempts=0,state='waiting'))
+        if isinstance(label,str):
+            label=' '.join(''.join(c for c in label[:100] if c.isprintable()).split())
+            if label:
+                conn.execute(insert(APPROVAL_LABELS).values(request_id=request_id,label=label))
         return dict(request_id=request_id,expires_in=TTL)
 
     def issue_on_trusted_device(self, uid, generation, request_id, issuer_key_hash):
@@ -118,6 +127,7 @@ class DeviceApprovals:
         if row['state']!='verified' or row['device_key_hash']!=device_key_hash:
             raise DeviceApprovalError('request_inactive')
         conn.execute(delete(APPROVALS).where(APPROVALS.c.request_id==request_id))
+        conn.execute(delete(APPROVAL_LABELS).where(APPROVAL_LABELS.c.request_id==request_id))
         return row['issuer_key_hash']
 
     def deny_on_trusted_device(self, uid, generation, request_id):

@@ -38,6 +38,17 @@ class ChatTests(unittest.TestCase):
         self.deny(404,3,'messages',room='missing')
         self.assertGreater(self.send(3),0)
 
+    def test_public_release_permissions_and_monotonicity(self):
+        from models import Settings
+        Settings.__table__.create(self.engine, checkfirst=True)
+        for uid in (2,3):
+            self.deny(403,uid,'update_publish',version_code=216)
+        self.assertEqual(self.call(1,'update_publish',version_code=216)['published'],216)
+        self.assertEqual(self.call(1,'update_publish',version_code=216)['published'],216)
+        self.deny(400,1,'update_publish',version_code=215)
+        self.assertEqual(self.call(3,'update_gate'),{'published':216,'tester':False})
+        self.assertEqual(self.call(1,'update_gate'),{'published':216,'tester':True})
+
     def test_common_room(self):
         self.assertEqual(self.call(3,'rooms')['rooms'][0]['id'],'scm')
         mid = self.send(3)

@@ -107,6 +107,10 @@ def review_case(uid, actor, block, *, reason=None):
             return False
         if not block and row is not None:
             db._assert_block_release_owner(row, actor)
+        if not block and row is None:
+            existing_case = db.db.get(SecurityCase, uid)
+            if existing_case is None or existing_case.status == 'released':
+                return False
         if block and reason is not None and not 1 <= len(reason.strip()) <= 500:
             raise ValueError('Укажите причину блокировки (1–500 символов).')
         case = db.db.get(SecurityCase, uid)
@@ -169,7 +173,7 @@ async def show_list(message, page=0, *, actor_id=None):
         actions = []
         if owner is None:
             actions.append(InlineKeyboardButton(text=f'⛔ Блокировать {uid}', callback_data=f'security_keep:{uid}'))
-        actions.append(InlineKeyboardButton(text=f'🔓 Убрать {uid}', callback_data=f'security_release:{uid}'))
+        actions.append(InlineKeyboardButton(text=f'🔓 Разблокировать {uid}', callback_data=f'security_release:{uid}'))
         buttons.append(actions)
     nav = []
     if page:
@@ -241,10 +245,36 @@ async def action(callback, state):
                 await state.set_state(SecurityState.reason)
                 await callback.message.answer('Введите причину блокировки (1–500 символов). Оба сбора, Е и игровой прогресс будут очищены без возврата. Причина будет отправлена пользователю и в группу. /cancel — отмена.')
             else:
-                await run_background_db(review_case, uid, callback.from_user.id, False)
+                await callback.answer('Разблокировка выполняется…')
+                try:
+                    changed = await run_background_db(review_case, uid, callback.from_user.id, False)
+                except ValueError as exc:
+                    await callback.message.answer(str(exc))
+                    return
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception('Manual security release failed')
+                    await callback.message.answer('Не удалось подтвердить результат разблокировки. Проверьте список перед повтором.')
+                    return
+                if not changed:
+                    await callback.message.answer('Запись уже обработана.')
+                    await show_list(callback.message, actor_id=callback.from_user.id)
+                    return
                 from account_sanction import sync_clicker
                 await run_background_db(sync_clicker, uid, False)
+                from handlers import safe_send_message, get_required_chat_id
+                def release_target():
+                    with Database() as db:
+                        p=db.get_participant(uid)
+                        return f'{p.game_nickname or p.name or uid} · тег {p.game_tag or "—"}' if p else f'Telegram ID {uid}'
+                target=await run_background_db(release_target)
+                dm=await safe_send_message(callback.bot,uid,'✅ Доступ к сервисам SCM восстановлен. Повторная регистрация в боте не требуется. Аннулированные данные не восстанавливаются.',parse_mode=None)
+                group=await run_background_db(get_required_chat_id)
+                sent=bool(group) and await safe_send_message(callback.bot,group,f'✅ Доступ к сервисам SCM восстановлен.\nПользователь: {target}',parse_mode=None)
+                if not dm or not sent:
+                    await callback.message.answer(f'Разблокировка сохранена. Доставка: ЛС {"да" if dm else "нет"}, группа {"да" if sent else "нет"}.')
                 await show_list(callback.message, actor_id=callback.from_user.id)
+                return
         elif value.startswith('security_confirm:'):
             uid = valid_id(value.split(':')[1])
             data = await state.get_data()
@@ -254,7 +284,18 @@ async def action(callback, state):
             if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
                 raise ValueError('Сначала укажите причину блокировки.')
             await state.clear()
-            changed = await run_background_db(lambda: review_case(uid, callback.from_user.id, True, reason=reason))
+            await callback.answer('Блокировка выполняется…')
+            await callback.message.answer('⏳ Блокировка выполняется. Дождитесь результата; повторное подтверждение не требуется.')
+            try:
+                changed = await run_background_db(lambda: review_case(uid, callback.from_user.id, True, reason=reason))
+            except ValueError as exc:
+                await callback.message.answer(str(exc))
+                return
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception('Manual security block failed')
+                await callback.message.answer('Не удалось подтвердить результат блокировки. Проверьте список перед повтором.')
+                return
             if changed:
                 from account_sanction import sync_clicker
                 from handlers import safe_send_message, get_required_chat_id, update_party_slots_message, update_collection_two_slots_message
@@ -275,14 +316,21 @@ async def action(callback, state):
                         return f'{p.game_nickname or p.name or uid} · тег {p.game_tag or "—"}' if p else f'Telegram ID {uid}'
                 target = await run_background_db(target_label)
                 details = f'Причина: {reason}\nСуперадминистратор: {name}'
-                dm = await safe_send_message(callback.bot, uid, f'⛔ Ваш доступ ко всем SCM-играм заблокирован. Обе заявки удалены, Е и игровой прогресс аннулированы.\n{details}', parse_mode=None)
+                try:
+                    await callback.bot.send_message(uid, f'⛔ Ваш доступ ко всем сервисам SCM заблокирован. Обе заявки удалены, Е и игровой прогресс аннулированы.\n{details}', parse_mode=None)
+                    dm = True
+                except Exception as exc:
+                    import logging
+                    logging.getLogger(__name__).warning('Security block DM failed: uid=%s error=%s', uid, type(exc).__name__)
+                    dm = False
                 group = await run_background_db(get_required_chat_id)
-                sent = bool(group) and await safe_send_message(callback.bot, group, f'⛔ Доступ ко всем SCM-играм заблокирован.\nПользователь: {target}\n{details}', parse_mode=None)
+                sent = bool(group) and await safe_send_message(callback.bot, group, f'⛔ Доступ ко всем сервисам SCM заблокирован.\nПользователь: {target}\n{details}', parse_mode=None)
                 if not dm or not sent:
                     await callback.message.answer(f'Блокировка сохранена. Доставка: ЛС {"да" if dm else "нет"}, группа {"да" if sent else "нет"}.')
             else:
                 await callback.message.answer('Пользователь уже заблокирован. Автор блокировки не изменён.')
             await show_list(callback.message, actor_id=callback.from_user.id)
+            return
         await callback.answer()
     except (ValueError, IndexError) as exc:
         await callback.answer(str(exc), show_alert=True)

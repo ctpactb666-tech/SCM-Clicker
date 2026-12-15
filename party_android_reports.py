@@ -114,6 +114,17 @@ class Reports:
             with Database() as db: return call(db.db,action,data)
         if role != 'superadmin':
             raise ChatError('forbidden',403)
+        if action == 'combined_backup':
+            if data.get('confirm') is not True: raise ChatError('invalid_request',400)
+            import os, tempfile
+            from pathlib import Path
+            from combined_backup import create_combined_backup
+            with tempfile.TemporaryDirectory(prefix='scm_android_export_') as tmp:
+                name=f"SCM_Bot_Clicker_{datetime.now():%Y%m%d_%H%M%S}.zip"
+                path=Path(tmp)/name
+                create_combined_backup(self.engine,os.getenv('CLICKER_DATABASE_URL','sqlite:///data/clicker.db'),path)
+                if path.stat().st_size>48_000_000: raise ChatError('report_too_large',413)
+                return path.read_bytes(),'application/zip',name
         if action in ('guest_usage','guest_history'):
             from guest_usage import collect_usage
             days = number(data.get('days',14),7,30)
@@ -178,7 +189,7 @@ def install_routes(app):
         except (ValueError,UnicodeError): return reply({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data)
-            if action in ('bank_collection','bank_period','round_snapshot_pdf','round_archive_pdf','final_export'):
+            if action in ('bank_collection','bank_period','round_snapshot_pdf','round_archive_pdf','final_export','combined_backup'):
                 raw,mime,name=result
                 if len(raw)>50_000_000: return reply({'error':'report_too_large'},413)
                 # Recheck authorization before sending sensitive bytes.
@@ -190,5 +201,39 @@ def install_routes(app):
                 return web.Response(body=raw,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Disposition':f'attachment; filename="{name}"'})
             return reply(result)
         except ChatError as e: return reply({'error':e.code},e.status)
+    async def validate_backup(req):
+        import tempfile
+        from pathlib import Path
+        from combined_backup import validate_combined_backup
+        def reply(data,status=200): return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
+        if not enabled(): return reply({'error':'unavailable'},503)
+        auth=req.headers.get('Authorization',''); token=auth[7:] if auth.startswith('Bearer ') else ''
+        def check():
+            with service.engine.connect() as c:
+                uid,role,_=service.actor(c,token)
+                if role!='superadmin': raise ChatError('forbidden',403)
+                return uid
+        try:
+            uid=await run_background_db(check)
+            if req.content_length is None or not 0<req.content_length<=48_000_000: return reply({'error':'invalid_size'},400)
+            with tempfile.TemporaryDirectory(prefix='scm_backup_validate_') as tmp:
+                path=Path(tmp)/'backup.zip'
+                size=0
+                with path.open('wb') as out:
+                    async for chunk in req.content.iter_chunked(65536):
+                        size+=len(chunk)
+                        if size>48_000_000: return reply({'error':'invalid_size'},400)
+                        out.write(chunk)
+                if size!=req.content_length: return reply({'error':'invalid_size'},400)
+                def validate():
+                    manifest=validate_combined_backup(path)
+                    return {'valid':True,'tables':len(manifest['bot']['tables']),'rows':sum(t['rows'] for t in manifest['bot']['tables'])}
+                try: result=await run_background_db(validate)
+                except (ValueError,KeyError,TypeError,OSError): return reply({'error':'invalid_backup'},400)
+                except Exception: return reply({'error':'invalid_backup'},400)
+                if await run_background_db(check)!=uid: return reply({'error':'forbidden'},403)
+                return reply(result)
+        except ChatError as e: return reply({'error':e.code},e.status)
+    app.router.add_post('/api/party/android/backup/validate',validate_backup)
     app.router.add_post('/api/party/android/reports/{action}',endpoint)
 

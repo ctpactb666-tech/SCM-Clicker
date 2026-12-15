@@ -12,6 +12,7 @@ import os
 import sqlite3
 import tempfile
 import zipfile
+import uuid
 from pathlib import Path
 
 from sqlalchemy import MetaData, create_engine, func, select, text
@@ -23,7 +24,7 @@ def decode(value):
         return value
     kind, raw = value["__scm_scalar__"], value["value"]
     converters = {"datetime": dt.datetime.fromisoformat, "date": dt.date.fromisoformat,
-                  "time": dt.time.fromisoformat, "decimal": decimal.Decimal,
+                  "time": dt.time.fromisoformat, "decimal": decimal.Decimal, "uuid": uuid.UUID,
                   "bytes": lambda x: base64.b64decode(x, validate=True)}
     return converters[kind](raw)
 
@@ -45,7 +46,7 @@ def restore(archive_path, database_url, clicker_output, *, allow_empty_extra_tab
             or not (url.database or "").startswith("scm_rehearsal_") or url.query):
         raise ValueError("isolated_postgresql_required")
     output = Path(clicker_output).resolve()
-    if output.exists():
+    if any(p.exists() or p.is_symlink() for p in (output, output.with_name(output.name+"-wal"), output.with_name(output.name+"-shm"), output.with_name(output.name+"-journal"))):
         raise ValueError("output_already_exists")
     engine = create_engine(url)
     temp = None
@@ -53,7 +54,8 @@ def restore(archive_path, database_url, clicker_output, *, allow_empty_extra_tab
         with zipfile.ZipFile(archive_path) as archive:
             if len(set(archive.namelist())) != len(archive.namelist()):
                 raise ValueError("duplicate_archive_members")
-            manifest = json.loads(archive.read("manifest.json"))
+            from combined_backup import validate_combined_backup
+            manifest = validate_combined_backup(archive_path)
             if manifest["format"] != "SCM_COMBINED_BACKUP_V1" or manifest["bot"]["dialect"] != "postgresql":
                 raise ValueError("unsupported_backup")
             entries = manifest["bot"]["tables"]
@@ -71,7 +73,11 @@ def restore(archive_path, database_url, clicker_output, *, allow_empty_extra_tab
                 if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
                     raise ValueError("sqlite_integrity_failure")
             with engine.begin() as conn:
+                actual_database = conn.scalar(text("SELECT current_database()"))
+                if actual_database != url.database or not actual_database.startswith("scm_rehearsal_"):
+                    raise ValueError("isolated_postgresql_required")
                 conn.execute(text("SET LOCAL search_path TO public"))
+                conn.execute(text("SET LOCAL lock_timeout TO '5s'"))
                 metadata = MetaData()
                 metadata.reflect(bind=conn)
                 if not set(by_name).issubset(metadata.tables) or (not allow_empty_extra_tables and set(metadata.tables) != set(by_name)):

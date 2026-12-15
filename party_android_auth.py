@@ -55,6 +55,34 @@ def validate(token):
     return uid, '', max(0, int(expiry - time.time()))
 
 
+def validate_session_notice(token):
+    """Only an existing, unexpired bearer may receive its own sanction notice."""
+    import json
+    from account_access import BLOCKED, MIGRATION_FROZEN
+    from database import Database
+    from models import Settings
+    record = store.identity_with_access(token)
+    if record is None:
+        return None, 'unauthorized', 0, ''
+    uid, generation, expiry, reason, current = record
+    detail = ''
+    if reason == BLOCKED:
+        with Database() as db:
+            raw = db.db.query(Settings.value).filter_by(
+                key=f'manual_bot_block_reason:{uid}').scalar()
+            try:
+                value = json.loads(raw or '{}')
+                if isinstance(value, dict) and isinstance(value.get('reason'), str):
+                    detail = value['reason'][:500]
+            except (ValueError, TypeError):
+                pass
+    if reason or generation != current:
+        if reason != MIGRATION_FROZEN:
+            store.revoke(token)
+        return None, reason or 'session_revoked', 0, detail
+    return uid, '', max(0, int(expiry - time.time())), ''
+
+
 def home(uid):
     from database import Database
     from party_android_snapshot import read_home
@@ -76,7 +104,7 @@ def install_health_route(app):
             'release_ready': False,
             'push_configured': bool(active and push_configured()),
             'service': 'scm-party-android', 'api_version': 1,
-            'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active, 'personal_login_ready': active,
+            'enabled': active, 'auth_ready': active and bot_ready, 'password_auth_ready': active and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')!='1' and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')!='1', 'personal_login_ready': active and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')!='1' and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')!='1',
             'device_security_ready': active and bool(re.fullmatch(r'[0-9a-f]{64}',os.getenv('SCM_DEVICE_CODE_SECRET',''))),
             'device_security_required': active and os.getenv('SCM_DEVICE_SECURITY_REQUIRED','0')=='1',
             'trusted_device_login_ready': active and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')=='1',
@@ -143,7 +171,12 @@ def install_routes(app):
             from party_android_device_keys import DeviceKeyError
             try:
                 result=await run_background_db(DeviceFlow(store).limit_telegram_session,token,data.get('public_key'))
-            except (DeviceApprovalError,DeviceKeyError,ValueError):
+            except (DeviceApprovalError,DeviceKeyError,ValueError) as exc:
+                import logging
+                reason = str(exc)
+                if reason not in {'not_configured','invalid_encoding','invalid_key','invalid_curve','busy'}:
+                    reason = 'other'
+                logging.getLogger(__name__).warning('Android Telegram device pairing rejected: %s', reason)
                 await run_background_db(store.revoke,token)
                 return reply({'error':'device_confirmation_unavailable'},409)
             return reply(result)
@@ -167,9 +200,9 @@ def install_routes(app):
         if not enabled():
             return reply({'error':'unavailable'}, 503)
         token = bearer(request)
-        uid, reason, expiry = await run_background_db(validate, token) if token else (None, 'unauthorized', 0)
+        uid, reason, expiry, detail = await run_background_db(validate_session_notice, token) if token else (None, 'unauthorized', 0, '')
         if uid is None:
-            return reply({'error':'unauthorized' if reason == 'unauthorized' else 'access_denied', 'message':reason}, 401 if reason == 'unauthorized' else 403)
+            return reply({'error':'unauthorized' if reason == 'unauthorized' else 'access_denied', 'message':reason, **({'block_reason':detail} if detail else {})}, 401 if reason == 'unauthorized' else 403)
         return reply({'status':'active','expires_in':expiry})
 
     async def logout(request):
@@ -187,6 +220,8 @@ def install_routes(app):
         token = bearer(request)
         if action != 'login' and not token:
             return reply({'error':'unauthorized'}, 401)
+        if action in ('configure','login') and os.getenv('SCM_TRUSTED_DEVICE_LOGIN_ENABLED','0')=='1':
+            return reply({'error':'device_confirmation_required'},409)
         service = PasswordService(store)
         try:
             if action == 'status' and request.method == 'GET':
@@ -302,7 +337,7 @@ def install_routes(app):
             return reply({'error':'unavailable'},503)
         token=bearer(request)
         action=request.match_info['action']
-        if action in ('pending','approval_challenge','issue') and not token:
+        if action in ('pending','approval_challenge','issue','deny') and not token:
             return reply({'error':'unauthorized'},401)
         if request.method=='GET' and action=='pending':
             data={}
@@ -328,13 +363,17 @@ def install_routes(app):
                 result=await run_background_db(flow.begin_telegram_pair,data.get('pair_token'),data.get('public_key'))
             elif action=='request':
                 result=await run_background_db(flow.request_new,
-                    data.get('request_id'),data.get('public_key'),data.get('signature'))
+                    data.get('request_id'),data.get('public_key'),data.get('signature'),data.get('label'))
             elif action=='pending':
                 result=await run_background_db(flow.pending,token)
             elif action=='approval_challenge':
                 result=await run_background_db(flow.approval_challenge,token,data.get('public_key'))
             elif action=='issue':
                 result=await run_background_db(flow.issue_code,token,
+                    data.get('request_id'),data.get('approval_challenge_id'),
+                    data.get('public_key'),data.get('signature'))
+            elif action=='deny':
+                result=await run_background_db(flow.deny_request,token,
                     data.get('request_id'),data.get('approval_challenge_id'),
                     data.get('public_key'),data.get('signature'))
             elif action=='code_challenge':
@@ -356,7 +395,7 @@ def install_routes(app):
             return reply({'error':'invalid_device_proof'},401)
         return reply(result)
 
-    app.router.add_route('*','/api/party/android/auth/security/{action:pair_start|request|pending|approval_challenge|issue|code_challenge|finish}',device_security_route)
+    app.router.add_route('*','/api/party/android/auth/security/{action:pair_start|request|pending|approval_challenge|issue|deny|code_challenge|finish}',device_security_route)
 
 
     app.router.add_route('*','/api/party/android/auth/password/{action:status|configure|login}',password_route)

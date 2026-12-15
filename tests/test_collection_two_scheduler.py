@@ -4,7 +4,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
@@ -87,6 +87,11 @@ class CollectionTwoScheduleTests(unittest.TestCase):
 
     def test_autofinish_immediately_refreshes_main_chat_notice(self):
         db = MagicMock()
+        db.db.query.return_value.filter_by.return_value.first.return_value = MagicMock(
+            status="open", settings_json=json.dumps({"game_invitation": {
+                "group_message_id": 123,
+                "group_posted_at": (datetime.now(timezone.utc)-timedelta(minutes=6)).isoformat(),
+            }}))
         db.finish_collection_two_after_invite_if_due.return_value = {
             "status": "closed", "chat_id": None, "topic_id": None
         }
@@ -101,6 +106,14 @@ class CollectionTwoScheduleTests(unittest.TestCase):
             asyncio.run(collection_scheduler.collection_two_invitation_finish_once(bot))
             board.assert_awaited_once_with(bot)
             main_notice.assert_awaited_once_with(bot)
+
+    def test_idle_finalizers_do_not_acquire_write_locks(self):
+        with patch.object(Database, "finish_primary_after_invite_if_due") as primary, \
+             patch.object(Database, "finish_collection_two_after_invite_if_due") as second:
+            self.assertIsNone(collection_scheduler._finish_primary_after_invite())
+            self.assertIsNone(collection_scheduler._finish_second_after_invite())
+            primary.assert_not_called()
+            second.assert_not_called()
 
     def test_auto_finish_board_failure_does_not_suppress_other_notifications(self):
         bot = MagicMock()
