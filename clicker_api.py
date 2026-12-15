@@ -2978,6 +2978,7 @@ from db_offload import BackgroundDBBusy as _BackgroundDBBusy
 _CLICKER_WORKERS = _configured_db_workers()
 _DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_CLICKER_WORKERS, thread_name_prefix='scm-clicker-db')
 _CLICKER_ADMISSION = _BoundedSemaphore(_CLICKER_WORKERS * 8)
+_CLICKER_HTTP_ADMISSION = _BoundedSemaphore(_CLICKER_WORKERS * 8)
 
 
 async def _submit_clicker_db(operation, *args):
@@ -3118,8 +3119,7 @@ def _offload(handler):
     корректность (правильные данные на каждый из параллельных запросов) и
     на реальное распараллеливание (20 запросов по 0.1 сек параллельно -
     0.22 сек вместо 2.0 сек при честной последовательной блокировке)."""
-    @_functools.wraps(handler)
-    async def _wrapped(req):
+    async def _admitted(req):
         # Multipart readers belong to the aiohttp request event loop.
         # Do not consume uploaded content as JSON or move its stream to another loop.
         if req.path == "/api/admin/upload":
@@ -3183,6 +3183,15 @@ def _offload(handler):
                     log.warning('%s path=%s duration_ms=%.0f',
                                 'SLOW_BANK_API' if req.path.startswith('/api/bank/')
                                 else 'SLOW_CLICKER_API', req.path, elapsed_ms)
+    @_functools.wraps(handler)
+    async def _wrapped(req):
+        if not _CLICKER_HTTP_ADMISSION.acquire(blocking=False):
+            raise _BackgroundDBBusy("clicker HTTP capacity exhausted")
+        try:
+            return await _admitted(req)
+        finally:
+            _CLICKER_HTTP_ADMISSION.release()
+
     return _wrapped
 
 # Публичный псевдоним - тот же самый offload нужен и для вебхука Алисы
