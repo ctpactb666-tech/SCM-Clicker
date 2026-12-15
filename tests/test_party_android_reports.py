@@ -53,6 +53,7 @@ class ReportTests(unittest.TestCase):
         r=self.call('guest_history',uid=7); self.assertTrue(r['rows'][0]['returned']); self.assertTrue(r['rows'][0]['at'].endswith('Z'))
         self.assertEqual(self.call('guest_usage',query='8')['total'],1)
         self.denied('guest_usage',400,days=8); self.denied('guest_usage',400,offset=True)
+    @patch('config.config.ADMIN_IDS',[7])
     def test_archive_media_permission_and_missing(self):
         with self.assertRaises(ChatError) as e: self.receipts.call('token','archive_media',{'id':1})
         self.assertEqual(e.exception.status,403)
