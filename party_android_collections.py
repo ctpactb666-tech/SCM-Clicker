@@ -9,6 +9,13 @@ log = logging.getLogger(__name__)
 AUDIT = None
 CONTACT = None
 
+def broadcast_delivery_result(sent, processed, total, destinations):
+    complete = sent == processed == total and all(room['sent'] for room in destinations)
+    return {'ok': complete, 'status': 'completed' if complete else 'incomplete',
+            'sent': sent, 'failed': processed-sent, 'processed': processed,
+            'total': total, 'destinations': destinations}
+
+
 def install(md):
     global AUDIT, CONTACT
     from party_android_shortlists import install as install_shortlists
@@ -828,8 +835,7 @@ def install_routes(app):
                     if chat:
                         ok=await send_broadcast_message(bot,chat,result['text'],message_thread_id=topic,**result.get('media',{}))
                         destinations.append({'chat':chat,'topic':topic,'sent':ok})
-            complete=sent==len(result['recipients']) and all(room['sent'] for room in destinations)
-            payload={'ok':complete,'status':'completed' if complete else 'incomplete','sent':sent,'failed':processed-sent,'processed':processed,'total':len(result['recipients']),'destinations':destinations}
+            payload=broadcast_delivery_result(sent,processed,len(result['recipients']),destinations)
             await run_background_db(persist_delivery,payload,operation_label='android.broadcast.result')
             return payload
         except (Exception, asyncio.CancelledError) as exc:
