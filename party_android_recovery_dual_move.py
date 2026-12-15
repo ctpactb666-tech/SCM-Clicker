@@ -3,7 +3,7 @@ from sqlalchemy import select, update, insert
 import secrets
 from party_android_recovery_journal import JOURNAL, EVENTS, MigrationJournalError
 from party_android_recovery_checkpoint import move_once
-from party_android_recovery_barrier import _lock
+from party_android_recovery_barrier import BARRIERS, _lock
 
 def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_coverage):
     """Resume using per-database transactional checkpoints.
@@ -34,6 +34,10 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
         # Recheck under the same identity locks used by credential revocation.
         # The initial journal transaction has already released its locks.
         _lock(conn, ids)
+        barriers = dict(conn.execute(select(BARRIERS.c.user_id, BARRIERS.c.migration_id)
+            .where(BARRIERS.c.user_id.in_(ids))).all())
+        if barriers != {uid: migration_id for uid in ids}:
+            raise MigrationJournalError('barrier_incomplete')
         if conn.execute(select(EVENTS.c.event_id).where(
                 EVENTS.c.migration_id == migration_id,
                 EVENTS.c.event_type == 'credentials_revoked')).first() is not None:
@@ -55,6 +59,10 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
                                 profile_table='clicker_accounts')
     with store._write() as conn:
         _lock(conn, ids)
+        barriers = dict(conn.execute(select(BARRIERS.c.user_id, BARRIERS.c.migration_id)
+            .where(BARRIERS.c.user_id.in_(ids))).all())
+        if barriers != {uid: migration_id for uid in ids}:
+            raise MigrationJournalError('barrier_incomplete')
         if conn.execute(select(EVENTS.c.event_id).where(
                 EVENTS.c.migration_id == migration_id,
                 EVENTS.c.event_type == 'credentials_revoked')).first() is not None:
