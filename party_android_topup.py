@@ -52,7 +52,7 @@ def row(db,t,rnd):
 def guard_upload(db,slot,profile,t,args):
     uid,rnd,draft=args
     _,entry=check_round(db,uid,profile,rnd,slot)
-    if not t or t.user_id!=profile or t.role!=entry.role or t.status not in ('awaiting_receipt','rejected') or db._second_proof_deadline_passed(t.created_at) or fingerprint(db,t,rnd)!=draft:
+    if not t or t.collection_id!=slot.id or t.user_id!=profile or t.role!=entry.role or t.status not in ('awaiting_receipt','rejected') or db._second_proof_deadline_passed(t.created_at) or fingerprint(db,t,rnd)!=draft:
         raise ValueError('Докупка изменилась или срок чека истёк')
 
 
@@ -113,7 +113,7 @@ def staff(db,uid,action,data):
         if type(tid) is not int or not 0<tid<2**31 or not isinstance(rnd,str) or not rnd or not isinstance(proof,str) or not re.fullmatch(r'[a-f0-9]{16}',proof): raise ChatError('invalid_confirmation')
         db._android_check_round(2,rnd,slot,required=True)
         t=db.get_collection_two_topup(tid)
-        if not t or t.status!='pending_review' or not t.receipt_file_id or db.collection_two_topup_token(t)!=proof: raise ValueError('Чек изменился')
+        if not t or t.collection_id!=slot.id or t.status!='pending_review' or not t.receipt_file_id or db.collection_two_topup_token(t)!=proof: raise ValueError('Чек изменился')
         if action=='topup_media': return t.receipt_file_id
         if action!='topup_review' or data.get('confirm') is not True or type(data.get('approve')) is not bool: raise ChatError('invalid_confirmation')
         db.db.rollback()
