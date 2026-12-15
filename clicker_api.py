@@ -2972,7 +2972,26 @@ def _configured_db_workers():
         return 16
     return max(1, min(64, configured))
 
-_DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_configured_db_workers(), thread_name_prefix='scm-clicker-db')
+from threading import BoundedSemaphore as _BoundedSemaphore
+from db_offload import BackgroundDBBusy as _BackgroundDBBusy
+
+_CLICKER_WORKERS = _configured_db_workers()
+_DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_CLICKER_WORKERS, thread_name_prefix='scm-clicker-db')
+_CLICKER_ADMISSION = _BoundedSemaphore(_CLICKER_WORKERS * 8)
+
+
+async def _submit_clicker_db(operation, *args):
+    if not _CLICKER_ADMISSION.acquire(blocking=False):
+        raise _BackgroundDBBusy("clicker database capacity exhausted")
+    try:
+        future = _DB_EXECUTOR.submit(operation, *args)
+    except BaseException:
+        _CLICKER_ADMISSION.release()
+        raise
+    future.add_done_callback(lambda _: _CLICKER_ADMISSION.release())
+    return await _asyncio.wrap_future(future)
+
+
 # Stripe per-account locks bound to the main aiohttp event loop. Serialize
 # competing clicks, bonuses, upgrades and transfers within this worker process.
 _USER_LOCKS = [_asyncio.Lock() for _ in range(512)]
@@ -3055,15 +3074,15 @@ async def pending_tap_credits_watchdog():
         await _asyncio.sleep(30)
         try:
             loop = _asyncio.get_running_loop()
-            ids = await loop.run_in_executor(_DB_EXECUTOR, _pending_tap_user_ids)
+            ids = await _submit_clicker_db(_pending_tap_user_ids)
             from account_sanction import retry_pending
-            await loop.run_in_executor(_DB_EXECUTOR, retry_pending)
-            auto_ids=await loop.run_in_executor(_DB_EXECUTOR,_auto_tap_user_ids)
+            await _submit_clicker_db(retry_pending)
+            auto_ids=await _submit_clicker_db(_auto_tap_user_ids)
             failures = 0
             for uid in auto_ids:
                 async with _USER_LOCKS[uid % len(_USER_LOCKS)]:
                     try:
-                        await loop.run_in_executor(_DB_EXECUTOR,_settle_offline_auto_for_user,uid)
+                        await _submit_clicker_db(_settle_offline_auto_for_user,uid)
                     except _asyncio.CancelledError:
                         raise
                     except Exception:
@@ -3071,8 +3090,7 @@ async def pending_tap_credits_watchdog():
             for uid in ids:
                 async with _USER_LOCKS[uid % len(_USER_LOCKS)]:
                     try:
-                        await loop.run_in_executor(
-                            _DB_EXECUTOR, _deliver_pending_taps_for_user, uid
+                        await _submit_clicker_db(_deliver_pending_taps_for_user, uid
                         )
                     except _asyncio.CancelledError:
                         raise
@@ -3144,12 +3162,12 @@ def _offload(handler):
                 async with _BANK_WRITE_LOCK:
                     if uid:
                         async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
-                            return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
-                    return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+                            return await _submit_clicker_db(_run_in_own_loop)
+                    return await _submit_clicker_db(_run_in_own_loop)
             if uid and not is_bank_read:
                 async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
-                    return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
-            return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+                    return await _submit_clicker_db(_run_in_own_loop)
+            return await _submit_clicker_db(_run_in_own_loop)
         finally:
             # The bot already records slow Telegram updates. Measure Clicker
             # separately, including worker-queue and per-user lock wait time.
