@@ -827,14 +827,14 @@ def install_routes(app):
                 for index,target in enumerate(result['recipients'],1):
                     sent+=int(await send_broadcast_message(bot,target,result['text'],delivery_failures=failures,**result.get('media',{})))
                     processed=index
-                    if index%10==0:
-                        await run_background_db(persist_delivery,{'status':'running','sent':sent,'failed':processed-sent,'processed':processed,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.progress')
+                    await run_background_db(persist_delivery,{'status':'running','sent':sent,'failed':processed-sent,'processed':processed,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.progress')
                     await asyncio.sleep(.05)
                 rooms=[(get_welcome_chat_id(),get_welcome_topic_id()),(get_broadcast_pin_chat_id(),get_broadcast_pin_topic_id())] if result['mode']=='normal' else [(get_nickname_chat_id(),get_nickname_topic_id())]
                 for chat,topic in dict.fromkeys(rooms):
                     if chat:
                         ok=await send_broadcast_message(bot,chat,result['text'],message_thread_id=topic,**result.get('media',{}))
                         destinations.append({'chat':chat,'topic':topic,'sent':ok})
+                        await run_background_db(persist_delivery,{'status':'running','sent':sent,'failed':processed-sent,'processed':processed,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.progress')
             payload=broadcast_delivery_result(sent,processed,len(result['recipients']),destinations)
             await run_background_db(persist_delivery,payload,operation_label='android.broadcast.result')
             return payload
