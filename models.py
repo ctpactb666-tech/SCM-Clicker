@@ -763,6 +763,8 @@ _pool_kwargs = {}
 if config.DATABASE_URL.startswith('sqlite'):
     _connect_args = {'check_same_thread': False, 'timeout': 15}
 elif config.DATABASE_URL.startswith('postgresql'):
+    # Bound libpq connection establishment independently of pool checkout.
+    _connect_args = {'connect_timeout': 5}
     # PostgreSQL по умолчанию у SQLAlchemy разрешает всего 5+10=15
     # одновременных подключений (pool_size=5, max_overflow=10) - при
     # реальной нагрузке (бот+Алиса+кликер в потоках, см. _offload в
