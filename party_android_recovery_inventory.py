@@ -59,7 +59,8 @@ def inspect_identity_bindings(conn, source_uid, target_uid, *, profile_table='pa
         # Detect unexpected ID-bearing fields, even if a future module added
         # them without updating ACCOUNT_COLUMNS. Never guess their semantics.
         unknown_ids={name for name in columns
-                     if (name.endswith('_id') or name.endswith('_uid'))
+                     if (name.endswith('_id') or name.endswith('_uid') or
+                         name.endswith('_user') or name.endswith('_by'))
                      and name not in ACCOUNT_COLUMNS and name not in {
                          'id','chat_id','message_id','collection_id','table_id',
                          'hand_id','request_id','event_id','loan_id','tour_id',
