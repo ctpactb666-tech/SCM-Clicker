@@ -47,6 +47,10 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
     # transaction commits, preventing terminal revocation during this stage.
     with store.engine.begin() as primary_conn:
         _lock(primary_conn, ids)
+        barriers = dict(primary_conn.execute(select(BARRIERS.c.user_id, BARRIERS.c.migration_id)
+            .where(BARRIERS.c.user_id.in_(ids))).all())
+        if barriers != {uid: migration_id for uid in ids}:
+            raise MigrationJournalError('barrier_incomplete')
         if primary_conn.execute(select(EVENTS.c.event_id).where(
                 EVENTS.c.migration_id == migration_id,
                 EVENTS.c.event_type == 'credentials_revoked')).first() is not None:
@@ -55,6 +59,10 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
             # Do not wait on Clicker while holding the primary identity locks.
             # A busy identity leaves the durable primary checkpoint resumable.
             _lock(conn, ids, wait=False)
+            barriers = dict(conn.execute(select(BARRIERS.c.user_id, BARRIERS.c.migration_id)
+                .where(BARRIERS.c.user_id.in_(ids))).all())
+            if barriers != {uid: migration_id for uid in ids}:
+                raise MigrationJournalError('barrier_incomplete')
             clicker = move_once(conn,migration_id,*ids,coverage=clicker_coverage,
                                 profile_table='clicker_accounts')
     with store._write() as conn:
@@ -71,6 +79,10 @@ def move_both(store, clicker_engine, migration_id, *, primary_coverage, clicker_
         primary = move_once(conn,migration_id,*ids,coverage=primary_coverage, verify_only=True)
         with clicker_engine.begin() as clicker_conn:
             _lock(clicker_conn, ids, wait=False)
+            barriers = dict(clicker_conn.execute(select(BARRIERS.c.user_id, BARRIERS.c.migration_id)
+                .where(BARRIERS.c.user_id.in_(ids))).all())
+            if barriers != {uid: migration_id for uid in ids}:
+                raise MigrationJournalError('barrier_incomplete')
             clicker = move_once(clicker_conn,migration_id,*ids,coverage=clicker_coverage,
                                 profile_table='clicker_accounts', verify_only=True)
         now = store.clock()
