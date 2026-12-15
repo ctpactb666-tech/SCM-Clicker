@@ -2731,7 +2731,15 @@ class Database:
                 raise ValueError("Не найдено списание Е за гостя. Закрытие отменено; обратитесь к суперадминистратору.")
             selected_payments.add(payment.id)
             refund_reason = f"e_refund:{payment.id}"
-            if self.db.query(PlusPoint.id).filter_by(reason=refund_reason).first():
+            previous_refunds = self.db.query(PlusPoint).filter_by(reason=refund_reason).limit(2).all()
+            if previous_refunds:
+                if len(previous_refunds) != 1 or any(
+                    refund.chat_id != payment.chat_id
+                    or refund.receiver_id != payment.receiver_id
+                    or refund.amount != -payment.amount
+                    for refund in previous_refunds
+                ):
+                    raise ValueError("Повреждена запись возврата Е. Операция отменена; обратитесь к суперадминистратору.")
                 continue
             self.db.add(PlusPoint(
                 chat_id=payment.chat_id, giver_id=payment.giver_id,
