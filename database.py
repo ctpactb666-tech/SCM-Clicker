@@ -2617,6 +2617,11 @@ class Database:
         link = self.db.query(Settings).filter_by(key=key).first()
         value = link.value if link is not None else None
         result = {"e": 0, "pass": False}
+        if link is not None and (not isinstance(value, str) or not (
+                (value.isascii() and value.isdecimal()) or
+                (value.startswith("pass:") and value[5:].isascii() and
+                 value[5:].isdecimal() and int(value[5:]) > 0))):
+            raise ValueError("invalid guest payment reference")
         if value == "0" or (value and value.startswith("pass:")):
             from roulette_features import RouletteInventory
             self._lock_plus_wallet(abs(profile_id))
