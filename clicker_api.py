@@ -2990,7 +2990,23 @@ async def _submit_clicker_db(operation, *args):
         _CLICKER_ADMISSION.release()
         raise
     future.add_done_callback(lambda _: _CLICKER_ADMISSION.release())
-    return await _asyncio.wrap_future(future)
+    pending = _asyncio.wrap_future(future)
+    try:
+        return await _asyncio.shield(pending)
+    except _asyncio.CancelledError:
+        # Keep caller-owned account/bank locks until the actual worker exits.
+        # Cancellation must not replay a possibly committed transaction.
+        future.cancel()
+        while not pending.done():
+            try:
+                await _asyncio.shield(pending)
+            except _asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if pending.done() and not pending.cancelled():
+            pending.exception()
+        raise
 
 
 # Stripe per-account locks bound to the main aiohttp event loop. Serialize
