@@ -11199,10 +11199,11 @@ async def collection_two_review_receipt(callback: CallbackQuery):
                     game_tag=getattr(reviewed_entry, "game_tag", "") or "",
                     display_name=getattr(reviewed_entry, "display_name", "") or "",
                 )
+                approval_id = getattr(reviewed_entry, "discipline_approval_id", None)
                 raw_time = db.get_collection_two_time()
                 start_time = raw_time if isinstance(raw_time, str) else ""
             return (role, tickets, diamonds, price, file_id, caption, start_time,
-                    getattr(reviewed_entry, "discipline_approval_id", None))
+                    approval_id)
         role, tickets, diamonds, price, file_id, caption, start_time, approval_id = await _run_bot_db(review_snapshot)
         user_notice = format_collection_two_receipt_user_result(
             approved=(decision == "yes"), role=role,
@@ -11215,29 +11216,33 @@ async def collection_two_review_receipt(callback: CallbackQuery):
         # and must never result in another approval or another user notice.
         if str(exc) == "Нет чека, ожидающего проверки" and user_id is not None:
             try:
-                with Database() as db:
-                    existing = db.get_collection_entry(2, user_id)
-                    current_file = getattr(existing, "receipt_file_id", None)
-                    status = getattr(existing, "receipt_status", "")
-                    same_receipt = (
-                        isinstance(current_file, str) and
-                        hmac.compare_digest(
-                            hashlib.sha256(current_file.encode("utf-8")).hexdigest()[:16],
-                            receipt_token,
+                def stale_snapshot():
+                    saved_review = role = caption = None
+                    with Database() as db:
+                        existing = db.get_collection_entry(2, user_id)
+                        current_file = getattr(existing, "receipt_file_id", None)
+                        status = getattr(existing, "receipt_status", "")
+                        same_receipt = (
+                            isinstance(current_file, str) and
+                            hmac.compare_digest(
+                                hashlib.sha256(current_file.encode("utf-8")).hexdigest()[:16],
+                                receipt_token,
+                            )
                         )
-                    )
-                    if same_receipt and status in ("approved", "rejected"):
-                        saved_review = db.get_collection_two_receipt_review(existing) if status == "approved" else None
-                        role = existing.role
-                        caption = format_collection_two_receipt_caption(
-                            user_id=user_id, role=existing.role,
-                            tickets=existing.tickets or 0,
-                            ruby_amount=existing.ruby_amount or 0,
-                            total_price=existing.total_price or 0,
-                            game_nickname=existing.game_nickname or "",
-                            game_tag=existing.game_tag or "",
-                            display_name=existing.display_name or "",
-                        )
+                        if same_receipt and status in ("approved", "rejected"):
+                            saved_review = db.get_collection_two_receipt_review(existing) if status == "approved" else None
+                            role = existing.role
+                            caption = format_collection_two_receipt_caption(
+                                user_id=user_id, role=existing.role,
+                                tickets=existing.tickets or 0,
+                                ruby_amount=existing.ruby_amount or 0,
+                                total_price=existing.total_price or 0,
+                                game_nickname=existing.game_nickname or "",
+                                game_tag=existing.game_tag or "",
+                                display_name=existing.display_name or "",
+                            )
+                    return same_receipt, status, current_file, saved_review, role, caption
+                same_receipt, status, current_file, saved_review, role, caption = await _run_bot_db(stale_snapshot)
                 if same_receipt and status in ("approved", "rejected"):
                     label = ("✅ Этот чек уже подтверждён другим администратором."
                              if status == "approved" else
@@ -11307,7 +11312,7 @@ async def collection_two_review_receipt(callback: CallbackQuery):
             )
         ]])
         await callback.bot.send_message(
-            resolve_chat_id(user_id), user_notice, reply_markup=markup, parse_mode=None,
+            await _run_bot_db(resolve_chat_id, user_id), user_notice, reply_markup=markup, parse_mode=None,
         )
     except Exception:
         logger.exception("Не удалось уведомить пользователя %s о решении по чеку №2", user_id)
