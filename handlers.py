@@ -2724,25 +2724,25 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
             await handle_giveaway_buy_start(message, state)
             return
 
-        with Database() as db:
-            participant = db.get_participant(user_id)
+        def load_welcome_identity():
+            with Database() as db:
+                participant = db.get_participant(user_id)
+                name = participant.name if participant else None
+                registered = participant is not None
+            return registered, name, is_admin(user_id)
 
-            if participant:
-                is_admin_user = is_admin(user_id)
-                keyboard = await main_keyboard_for(user_id, is_admin_user)
-
-                await message.answer(
-                    f"👋 *С возвращением, {sanitize_text(participant.name)}!*\n\n"
-                    "Вы уже зарегистрированы на SCM Party.\n"
-                    "Для просмотра профиля используйте /profile\n\n"
-                    "👇 Выберите действие:",
-                    reply_markup=keyboard,
-                    parse_mode="Markdown"
-                )
-                return
-
-        is_admin_user = is_admin(user_id)
+        registered, name, is_admin_user = await _run_bot_db(load_welcome_identity)
         keyboard = await main_keyboard_for(user_id, is_admin_user)
+        if registered:
+            await message.answer(
+                f"👋 *С возвращением, {sanitize_text(name)}!*\n\n"
+                "Вы уже зарегистрированы на SCM Party.\n"
+                "Для просмотра профиля используйте /profile\n\n"
+                "👇 Выберите действие:",
+                reply_markup=keyboard,
+                parse_mode="Markdown"
+            )
+            return
 
         await message.answer(
             "🎉 *ДОБРО ПОЖАЛОВАТЬ НА SCM PARTY!* 🎉\n\n"
