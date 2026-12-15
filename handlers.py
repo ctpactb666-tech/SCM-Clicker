@@ -15682,23 +15682,27 @@ async def collection_two_topup_review(callback: CallbackQuery):
         if len(parts) != 4 or parts[1] not in ("yes", "no") or not re.fullmatch(r"[0-9a-f]{16}", parts[3]):
             raise ValueError("Кнопка подтверждения недействительна")
         decision = parts[1]
-        with Database() as db:
-            topup = db.review_collection_two_topup(
-                int(parts[2]), approve=decision == "yes",
-                admin_id=callback.from_user.id, expected_receipt_token=parts[3], sanction_actor=callback.from_user.id)
-            entry = db.get_collection_entry(2, topup.user_id)
-            if entry is None:
-                raise ValueError("Участник сбора №2 не найден")
-            confirmed = entry.tickets if topup.role == "donat" else entry.ruby_amount
-            pending = sum(
-                item.quantity for item in db.get_collection_two_topups(
-                    status="pending_review", user_id=topup.user_id
-                ) if item.role == topup.role
-            )
-            progress = format_collection_two_quantity_summary(
-                topup.role, confirmed, pending=pending,
-                total_price=entry.total_price,
-            )
+        def review_snapshot():
+            with Database() as db:
+                topup = db.review_collection_two_topup(
+                    int(parts[2]), approve=decision == "yes",
+                    admin_id=callback.from_user.id, expected_receipt_token=parts[3], sanction_actor=callback.from_user.id)
+                entry = db.get_collection_entry(2, topup.user_id)
+                if entry is None:
+                    raise ValueError("Участник сбора №2 не найден")
+                confirmed = entry.tickets if topup.role == "donat" else entry.ruby_amount
+                pending = sum(
+                    item.quantity for item in db.get_collection_two_topups(
+                        status="pending_review", user_id=topup.user_id
+                    ) if item.role == topup.role
+                )
+                progress = format_collection_two_quantity_summary(
+                    topup.role, confirmed, pending=pending,
+                    total_price=entry.total_price,
+                )
+                return SimpleNamespace(id=topup.id, user_id=topup.user_id, role=topup.role,
+                                       quantity=topup.quantity, discipline_approval_id=getattr(topup, 'discipline_approval_id', None)), progress
+        topup, progress = await _run_bot_db(review_snapshot)
     except (ValueError, TypeError, PermissionError) as exc:
         # No second credit is possible. Disable this administrator's stale
         # keyboard and show the actual DB rejection/previous-decision reason.
@@ -15727,7 +15731,7 @@ async def collection_two_topup_review(callback: CallbackQuery):
     )
     try:
         await callback.bot.send_message(
-            resolve_chat_id(topup.user_id),
+            await _run_bot_db(resolve_chat_id, topup.user_id),
             (f"✅ Сбор №2 — докупка №{topup.id} подтверждена!\n"
              f"Добавлено: +{topup.quantity} "
              + ("билетов." if topup.role == "donat" else "алмазов.")
