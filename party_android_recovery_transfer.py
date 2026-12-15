@@ -20,10 +20,19 @@ class IdentityTransferBlocked(MigrationPreflightError):
     pass
 
 
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate_json_key')
+        result[key] = value
+    return result
+
+
 def _poker_state_references_identity(raw, identities):
     """Treat malformed or ambiguous poker state as a blocker, not as empty."""
     try:
-        value=json.loads(raw) if isinstance(raw,str) else raw
+        value=json.loads(raw, object_pairs_hook=_unique_json_object) if isinstance(raw,str) else raw
     except (ValueError,TypeError,RecursionError):
         return True
     if not isinstance(value,dict):
@@ -125,7 +134,7 @@ def transfer_bound_columns_in_transaction(conn, source_uid, target_uid, *, cover
                     raise IdentityTransferBlocked('city_identity_state')
                 if column_name != 'scene':
                     try:
-                        decoded = json.loads(raw)
+                        decoded = json.loads(raw, object_pairs_hook=_unique_json_object)
                     except (ValueError, TypeError, RecursionError):
                         raise IdentityTransferBlocked('city_identity_state')
                     if not isinstance(decoded, dict) or pattern.search(json.dumps(decoded, ensure_ascii=False)):
