@@ -2689,6 +2689,14 @@ class Database:
             self._lock_plus_wallet(abs(profile_id))
             link = self.db.query(Settings).filter_by(
                 key=f"guest_e_payment:{slot_number}:{profile_id}").first()
+            if link is not None:
+                value = link.value
+                if not isinstance(value, str) or not (
+                    value.isascii() and value.isdecimal()
+                    or value.startswith("pass:") and value[5:].isascii()
+                    and value[5:].isdecimal() and int(value[5:]) > 0
+                ):
+                    raise ValueError("Повреждена ссылка на оплату гостя. Возврат отменён; обратитесь к суперадминистратору.")
             if link is not None and (link.value == "0" or link.value.startswith("pass:")):
                 restored = self._refund_removed_guest_payment(slot_number, profile_id)
                 if details is not None and restored["pass"]:
