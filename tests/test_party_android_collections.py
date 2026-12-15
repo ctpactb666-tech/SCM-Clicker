@@ -309,9 +309,11 @@ class NativeCollectionsTests(unittest.TestCase):
             self.assertEqual(db.get_participant(1234567).role,ParticipantRole.PENDING)
             self.assertEqual(db.db.query(CollectionEntryArchive).filter_by(user_id=1234567).count(),1)
         self.assertEqual(self.call('audit')['audit'][0]['actor'],55)
+    @patch('config.config.ADMIN_IDS',[55])
     def test_stale_round_and_confirmation(self):
         self.denied(400,'remove',**self.args(confirm=False)); self.denied(409,'remove',**self.args(round='older')); self.denied(409,'move',**self.args(target_round='older'))
         self.assertEqual(len(self.call('roster',slot=1)['participants']),1); self.assertEqual(self.call('audit')['audit'],[])
+    @patch('config.config.ADMIN_IDS',[55])
     def test_move_requires_fresh_receipt(self):
         self.call('move',**self.args())
         with Database() as db:
