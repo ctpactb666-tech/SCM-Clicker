@@ -40,6 +40,9 @@ if CLICKER_DATABASE_URL.startswith('sqlite'):
         if _clicker_db_parent:
             os.makedirs(_clicker_db_parent, exist_ok=True)
 
+elif CLICKER_DATABASE_URL.startswith('postgresql'):
+    _clicker_connect_args = {'connect_timeout': 5}
+
 engine = create_engine(
     CLICKER_DATABASE_URL, connect_args=_clicker_connect_args,
     **({'pool_size': max(1, int(os.getenv('SCM_CLICKER_PG_POOL_SIZE', '20'))), 'max_overflow': max(0, int(os.getenv('SCM_CLICKER_PG_MAX_OVERFLOW', '30'))), 'pool_timeout': max(1, int(os.getenv('SCM_CLICKER_PG_POOL_TIMEOUT', '30'))), 'pool_pre_ping': True} if CLICKER_DATABASE_URL.startswith('postgresql') else {})
