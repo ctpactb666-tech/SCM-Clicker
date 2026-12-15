@@ -4742,124 +4742,118 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
             )
             return
 
-        with Database() as db:
-            # Re-read live state before registration; the earlier snapshot is for display only.
-            participant = db.get_participant(user_id)
-            # Сбор должен быть явно открыт администратором. Не блокируем только тех,
-            # у кого прямо сейчас есть чек на проверке у админа (receipt_status='pending') -
-            # им нужно доиграть уже начатую заявку. Всех остальных, включая тех, кого
-            # сбросило в ожидание при закрытии сбора, при закрытом сборе не пускаем.
-            collection_open = db.get_setting('collection_open', '0') == '1'
-            has_pending_receipt = bool(participant and participant.receipt_status == 'pending'
-                                       and isinstance(participant.receipt_file_id, str)
-                                       and participant.receipt_file_id.strip())
-            if not collection_open and not has_pending_receipt:
-                await message.answer(
-                    "⏸ *Сбор участников ещё не открыт*\n\n"
-                    "Следите за анонсами - как только регистрация откроется, "
-                    "вы сможете нажать «🎟 УЧАСТВОВАТЬ» снова.",
-                    parse_mode="Markdown"
-                )
-                return
+        def prepare_registration():
+            with Database() as db:
+                # Re-read live state before registration; the earlier snapshot is for display only.
+                participant = db.get_participant(user_id)
+                # Сбор должен быть явно открыт администратором. Не блокируем только тех,
+                # у кого прямо сейчас есть чек на проверке у админа (receipt_status='pending') -
+                # им нужно доиграть уже начатую заявку. Всех остальных, включая тех, кого
+                # сбросило в ожидание при закрытии сбора, при закрытом сборе не пускаем.
+                collection_open = db.get_setting('collection_open', '0') == '1'
+                has_pending_receipt = bool(participant and participant.receipt_status == 'pending'
+                                           and isinstance(participant.receipt_file_id, str)
+                                           and participant.receipt_file_id.strip())
+                if not collection_open and not has_pending_receipt:
+                    return (None, (
+                        "⏸ *Сбор участников ещё не открыт*\n\n"
+                        "Следите за анонсами - как только регистрация откроется, "
+                        "вы сможете нажать «🎟 УЧАСТВОВАТЬ» снова."), None)
 
-            if is_second_profile:
-                # У второго профиля ник/тег уже заданы при его создании в "Профиле" -
-                # отдельный реестр "Ники и теги" тут не нужен (он всегда про основной
-                # Telegram-аккаунт, а не про второй профиль).
-                if not participant:
-                    await message.answer(
-                        "❌ Второй профиль не найден. Зайдите в «👤 Профиль» и создайте его заново.",
-                        parse_mode="Markdown"
+                if is_second_profile:
+                    # У второго профиля ник/тег уже заданы при его создании в "Профиле" -
+                    # отдельный реестр "Ники и теги" тут не нужен (он всегда про основной
+                    # Telegram-аккаунт, а не про второй профиль).
+                    if not participant:
+                        return (None, (
+                            "❌ Второй профиль не найден. Зайдите в «👤 Профиль» и создайте его заново."), None)
+                else:
+                    registry = db.get_nickname_tag(user_id)
+                    has_own_nick_tag = bool(participant and participant.game_nickname and participant.game_tag)
+
+                    # БАГ, который это чинит: если админ добавил человека вручную ("Создать
+                    # пользователя"/"Добавить в участники сбора") сразу с ником и тегом,
+                    # у Participant они уже есть, но отдельной записи в реестре "Ники и
+                    # теги" (заполняется только когда человек САМ пишет +ник в группе) для
+                    # него нет. Раньше это всегда блокировало "Участвовать" ошибкой "не
+                    # найден ваш ник и тег" - даже когда ник/тег на самом деле уже есть.
+                    if not registry and not has_own_nick_tag:
+                        topic_link = get_topic_link(get_nickname_topic_id())
+
+                        kb = None
+                        if topic_link:
+                            kb = InlineKeyboardMarkup(
+                                inline_keyboard=[
+                                    [InlineKeyboardButton(text="📝 Перейти в тему «Ники и теги»", url=topic_link)]
+                                ]
+                            )
+
+                        return (None, (
+                            "⚠️ *Не найден ваш ник и тег*\n\n"
+                            "Сначала напишите в теме «Ники и теги» в нашей группе строку вида:\n"
+                            "`+ник ВАШНИК  тег ВАШТЕГ`\n\n"
+                            "После этого нажмите «🎟 УЧАСТВОВАТЬ» ещё раз."), kb)
+
+                    if not participant:
+                        participant_data = {
+                            'user_id': user_id,
+                            'name': full_name,
+                            'username': username,
+                            'game_nickname': registry.game_nickname,
+                            'game_tag': registry.game_tag,
+                            'role': ParticipantRole.PENDING,
+                            'tickets': 0,
+                            'ruby_amount': 0,
+                            'total_price': 0,
+                        }
+                        participant = db.add_participant(participant_data)
+                    elif registry:
+                        # Обновляем ник/тег на случай, если пользователь поменял их в группе.
+                        # Если реестра нет (админ добавил вручную) - синхронизировать
+                        # нечего, оставляем то, что уже задано у участника.
+                        participant = db.update_participant(user_id, {
+                            'game_nickname': registry.game_nickname,
+                            'game_tag': registry.game_tag
+                        })
+
+                # One live participant query replaces four sequential database
+                # round-trips on the Telegram event loop. Keep precisely the same
+                # receipt-proof filter; unpaid drafts never reserve a place.
+                current_participants = db.get_all_participants()
+                donat_count = sum(p.role == ParticipantRole.DONAT for p in current_participants)
+                ruby_count = sum(p.role == ParticipantRole.RUBY for p in current_participants)
+                pending_proofs = [
+                    p for p in current_participants
+                    if p.role == ParticipantRole.PENDING
+                    and p.receipt_status == "pending"
+                    and isinstance(p.receipt_file_id, str)
+                    and bool(p.receipt_file_id.strip())
+                ]
+                donat_pending = sum(p.pending_role == ParticipantRole.DONAT for p in pending_proofs)
+                ruby_pending = sum(p.pending_role == ParticipantRole.RUBY for p in pending_proofs)
+
+                limits = db._primary_capacity_limits()
+                max_donat = limits["donat"]
+                max_ruby = limits["ruby"]
+                if donat_count + donat_pending >= max_donat and ruby_count + ruby_pending >= max_ruby:
+                    full_text = (
+                        "😢 *К сожалению, все места на SCM Party заняты!*\n\n"
+                        + f"💰 Донатеры: {donat_count}/{max_donat}"
+                        + (f" (+{donat_pending} на проверке)" if donat_pending else "")
+                        + "\n"
+                        + f"💎 Спонсоры: {ruby_count}/{max_ruby}"
+                        + (f" (+{ruby_pending} на проверке)" if ruby_pending else "")
+                        + "\n\nСледите за анонсами следующих SCM Party 🔥"
                     )
-                    return
-            else:
-                registry = db.get_nickname_tag(user_id)
-                has_own_nick_tag = bool(participant and participant.game_nickname and participant.game_tag)
+                    return (None, full_text, None)
 
-                # БАГ, который это чинит: если админ добавил человека вручную ("Создать
-                # пользователя"/"Добавить в участники сбора") сразу с ником и тегом,
-                # у Participant они уже есть, но отдельной записи в реестре "Ники и
-                # теги" (заполняется только когда человек САМ пишет +ник в группе) для
-                # него нет. Раньше это всегда блокировало "Участвовать" ошибкой "не
-                # найден ваш ник и тег" - даже когда ник/тег на самом деле уже есть.
-                if not registry and not has_own_nick_tag:
-                    topic_link = get_topic_link(get_nickname_topic_id())
+                return ((participant.name, participant.game_nickname, participant.game_tag), None, None)
 
-                    kb = None
-                    if topic_link:
-                        kb = InlineKeyboardMarkup(
-                            inline_keyboard=[
-                                [InlineKeyboardButton(text="📝 Перейти в тему «Ники и теги»", url=topic_link)]
-                            ]
-                        )
-
-                    await message.answer(
-                        "⚠️ *Не найден ваш ник и тег*\n\n"
-                        "Сначала напишите в теме «Ники и теги» в нашей группе строку вида:\n"
-                        "`+ник ВАШНИК  тег ВАШТЕГ`\n\n"
-                        "После этого нажмите «🎟 УЧАСТВОВАТЬ» ещё раз.",
-                        reply_markup=kb,
-                        parse_mode="Markdown"
-                    )
-                    return
-
-                if not participant:
-                    participant_data = {
-                        'user_id': user_id,
-                        'name': full_name,
-                        'username': username,
-                        'game_nickname': registry.game_nickname,
-                        'game_tag': registry.game_tag,
-                        'role': ParticipantRole.PENDING,
-                        'tickets': 0,
-                        'ruby_amount': 0,
-                        'total_price': 0,
-                    }
-                    participant = db.add_participant(participant_data)
-                elif registry:
-                    # Обновляем ник/тег на случай, если пользователь поменял их в группе.
-                    # Если реестра нет (админ добавил вручную) - синхронизировать
-                    # нечего, оставляем то, что уже задано у участника.
-                    participant = db.update_participant(user_id, {
-                        'game_nickname': registry.game_nickname,
-                        'game_tag': registry.game_tag
-                    })
-
-            # One live participant query replaces four sequential database
-            # round-trips on the Telegram event loop. Keep precisely the same
-            # receipt-proof filter; unpaid drafts never reserve a place.
-            current_participants = db.get_all_participants()
-            donat_count = sum(p.role == ParticipantRole.DONAT for p in current_participants)
-            ruby_count = sum(p.role == ParticipantRole.RUBY for p in current_participants)
-            pending_proofs = [
-                p for p in current_participants
-                if p.role == ParticipantRole.PENDING
-                and p.receipt_status == "pending"
-                and isinstance(p.receipt_file_id, str)
-                and bool(p.receipt_file_id.strip())
-            ]
-            donat_pending = sum(p.pending_role == ParticipantRole.DONAT for p in pending_proofs)
-            ruby_pending = sum(p.pending_role == ParticipantRole.RUBY for p in pending_proofs)
-
-            limits = db._primary_capacity_limits()
-            max_donat = limits["donat"]
-            max_ruby = limits["ruby"]
-            if donat_count + donat_pending >= max_donat and ruby_count + ruby_pending >= max_ruby:
-                full_text = (
-                    "😢 *К сожалению, все места на SCM Party заняты!*\n\n"
-                    + f"💰 Донатеры: {donat_count}/{max_donat}"
-                    + (f" (+{donat_pending} на проверке)" if donat_pending else "")
-                    + "\n"
-                    + f"💎 Спонсоры: {ruby_count}/{max_ruby}"
-                    + (f" (+{ruby_pending} на проверке)" if ruby_pending else "")
-                    + "\n\nСледите за анонсами следующих SCM Party 🔥"
-                )
-                await message.answer(full_text, parse_mode="Markdown")
-                return
-
-            participant_name = participant.name
-            participant_nickname = participant.game_nickname
-            participant_tag = participant.game_tag
+        identity, error_text, error_keyboard = await _run_bot_db(prepare_registration)
+        if identity is None:
+            await message.answer(error_text, reply_markup=error_keyboard, parse_mode="Markdown")
+            return
+        participant_name, participant_nickname, participant_tag = identity
 
         party_info = await _run_bot_db(get_party_info)
         profile_note = "\n\n🔷 _Действуете от второго профиля_" if is_second_profile else ""
