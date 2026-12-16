@@ -1,4 +1,4 @@
-"""Public rank excludes staff and every external wallet grant."""
+"""Public rank includes staff but excludes every external wallet grant."""
 import asyncio,json,unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,7 +8,7 @@ import clicker_api as api
 
 
 class EarnedRankingTests(unittest.TestCase):
-    def test_non_staff_rank_by_game_earnings_not_granted_wallet_or_xp(self):
+    def test_all_players_rank_by_game_earnings_not_granted_wallet_or_xp(self):
         engine=create_engine('sqlite:///:memory:')
         self.addCleanup(engine.dispose)
         api.Base.metadata.create_all(engine)
@@ -30,14 +30,16 @@ class EarnedRankingTests(unittest.TestCase):
               patch.object(api,'_bot_db',side_effect=AssertionError('Shared wallet must not be queried')),
               patch.object(api,'hidden_staff_ids',return_value={806156388,1235})):
             result=json.loads(asyncio.run(api.leaderboard(SimpleNamespace(query={}))).text)
-            self.assertEqual([x['user_id'] for x in result['rows']],[1234,1236])
-            self.assertEqual([x['e'] for x in result['rows']],[20,10.25])
-            self.assertIsNone(result['me'])
+            self.assertEqual([x['user_id'] for x in result['rows']],[1235,1234,1236,806156388])
+            self.assertEqual([x['e'] for x in result['rows']],[1000,20,10.25,10.25])
+            self.assertEqual(result['me']['position'],4)
+            self.assertEqual(result['me']['e'],10.25)
             with patch.object(api,'auth',return_value=(1236,{})):
                 player=json.loads(asyncio.run(api.leaderboard(SimpleNamespace(query={}))).text)
-                self.assertEqual(player['me']['position'],2)
+                self.assertEqual(player['me']['position'],3)
             with sessions() as db:
                 db.query(api.ClickerAccount).filter_by(user_id=1236).one().e_balance=10**9
+                db.query(api.ClickerAccount).filter_by(user_id=806156388).one().e_balance=10**12
                 db.commit()
             after=json.loads(asyncio.run(api.leaderboard(SimpleNamespace(query={}))).text)
             self.assertEqual(result['rows'],after['rows'])
