@@ -61,6 +61,10 @@ CHAT_COUNTER=ROOM.metadata.tables['party_chat_counters']
 SEND_KEY=ROOM.metadata.tables['party_chat_send_keys']
 CHAT_CHANGE=ROOM.metadata.tables['party_chat_scm_changes']
 PROFILE, DETAILS, READ = install_profiles(ROOM.metadata)
+# Separate table preserves compatibility with existing profile schemas.
+GENDER = Table('party_android_profile_gender', ROOM.metadata,
+    Column('uid', BigInteger, primary_key=True),
+    Column('gender', String(6), nullable=False))
 SCM_CHAT_LIMIT = 100_000
 DELETE_WINDOW = 2 * 86400
 EDIT_WINDOW = 5 * 60
@@ -256,10 +260,17 @@ class Chat:
             if action == 'heartbeat':
                 upsert(conn,PROFILE,{'uid':uid},{'last_seen':now})
                 return {'online':True,'ttl':PRESENCE_TTL}
+            if action == 'gender_set':
+                gender=data.get('gender')
+                if gender not in ('male','female'):
+                    raise ChatError('invalid_gender')
+                upsert(conn,GENDER,{'uid':uid},{'gender':gender})
+                return {'gender':gender}
             if action == 'profile':
                 # Profile metadata never needs the stored avatar bytes.
                 meta=conn.execute(select(PROFILE.c.last_seen,PROFILE.c.avatar_version).where(PROFILE.c.uid==uid)).mappings().first()
-                return {'uid':uid,'nickname':nickname,'role':role,**profile_meta(meta)}
+                return {'uid':uid,'nickname':nickname,'role':role,**profile_meta(meta),
+                        'gender':conn.scalar(select(GENDER.c.gender).where(GENDER.c.uid==uid))}
             if action == 'avatar_set':
                 if 'avatar' not in data: raise ChatError('invalid_request')
                 return change_avatar(PROFILE,{'uid':uid},get_profile(uid))
