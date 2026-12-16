@@ -20,6 +20,37 @@ class ChatTests(unittest.TestCase):
         with self.assertRaises(ChatError) as c: self.call(actor_id,action,**data)
         self.assertEqual(c.exception.status,status)
     def send(self, uid, room='scm', **data): return self.call(uid,'send',room=room,body='Hello',**data)['id']
+    def test_voice_quota_evicts_oldest_globally_and_clear_releases_audio(self):
+        import base64
+        from unittest.mock import patch
+        from party_android_chat import VOICE, VOICE_STORAGE_LIMIT
+        self.assertEqual(VOICE_STORAGE_LIMIT, 300 * 1024 * 1024)
+        audio = b'\x00\x00\x00\x10ftyp' + b'12345678'
+        encoded = base64.b64encode(audio).decode('ascii')
+        rid = self.call(3,'support')['room']
+        def voice(room, key):
+            return self.call(3,'voice_send',room=room,audio=encoded,
+                             duration_ms=1000,client_key=f'{key:032x}')
+        # Mock only container validation; exercise real quota and database writes.
+        with patch('party_android_voice.validate_voice',return_value=1000), \
+             patch('party_android_chat.VOICE_STORAGE_LIMIT',2*len(audio)):
+            first=voice('scm',1)['id']
+            plain=self.send(3)
+            second=voice(rid,2)['id']
+            self.call(1,'pin',room='scm',id=first)
+            third=voice(rid,3)['id']
+            with self.engine.connect() as conn:
+                self.assertEqual(set(conn.scalars(select(VOICE.c.message))),{second,third})
+                self.assertTrue(conn.scalar(select(MSG.c.deleted).where(MSG.c.id==first)))
+                self.assertFalse(conn.scalar(select(MSG.c.deleted).where(MSG.c.id==plain)))
+                self.assertIsNone(conn.scalar(select(ROOM.c.pinned).where(ROOM.c.id=='scm')))
+            self.deny(404,3,'voice_get',room='scm',id=first)
+            self.assertTrue(voice('scm',1)['cleared'])
+            self.call(1,'clear',room=rid,confirm=True)
+            with self.engine.connect() as conn:
+                self.assertEqual(list(conn.scalars(select(VOICE.c.message))),[])
+                self.assertFalse(conn.scalar(select(MSG.c.deleted).where(MSG.c.id==plain)))
+
     def test_empty_message_snapshot_is_read_only(self):
         from sqlalchemy import event
         statements=[]
