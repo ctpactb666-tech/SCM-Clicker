@@ -75,3 +75,24 @@ class BulkDeliveryTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 bulk_delivery._store = None
                 bulk_delivery._dirty = False
+
+    def test_large_recipient_list_retains_suppression_across_restart(self):
+        error = TelegramForbiddenError(self.method, 'bot was blocked by the user')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'cache.json'
+            try:
+                bulk_delivery.load_cache(path)
+                for uid in range(100000, 105000):
+                    bulk_delivery.remember_failure(uid, error)
+                bulk_delivery.flush_cache()
+                bulk_delivery._unavailable.clear()
+                bulk_delivery.load_cache(path)
+                self.assertEqual(len(bulk_delivery._unavailable), 5000)
+                self.assertTrue(all(bulk_delivery.skipped_delivery(None, uid) for uid in range(100000, 105000)))
+                bulk_delivery.clear_failure(100000)
+                self.assertFalse(bulk_delivery.skipped_delivery(None, 100000))
+                self.assertTrue(bulk_delivery.skipped_delivery(None, 100001))
+            finally:
+                bulk_delivery._unavailable.clear()
+                bulk_delivery._store = None
+                bulk_delivery._dirty = False
