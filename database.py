@@ -7290,6 +7290,16 @@ class Database:
             q = q.filter(GiveawayParticipant.status == status)
         return q.order_by(GiveawayParticipant.created_at).all()
 
+    def get_giveaway_ticket_totals(self, giveaway_id: int):
+        """Paid ticket totals by account, without loading payment records."""
+        from sqlalchemy import case, func
+        tickets = func.coalesce(GiveawayParticipant.tickets, 0)
+        return dict(self.db.query(GiveawayParticipant.user_id,
+                                  func.sum(case((tickets > 0, tickets), else_=0)))
+                    .filter(GiveawayParticipant.giveaway_id == giveaway_id,
+                            GiveawayParticipant.status == 'paid')
+                    .group_by(GiveawayParticipant.user_id).all())
+
     def get_giveaway_participant(self, participant_id: int) -> Optional[GiveawayParticipant]:
         return self.db.query(GiveawayParticipant).filter(GiveawayParticipant.id == participant_id).first()
 
