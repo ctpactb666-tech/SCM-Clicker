@@ -56,20 +56,7 @@ jobs:
           name: scm-bank-screenshots
           path: /tmp/scm-bank-*.png
   postgres:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: bank
-          POSTGRES_PASSWORD: bank_test
-          POSTGRES_DB: bank_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+    runs-on: ubuntu-24.04
     env:
       BOT_TOKEN: '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
       ADMIN_IDS: '1'
@@ -77,6 +64,14 @@ jobs:
       DATABASE_URL: 'postgresql://bank:bank_test@127.0.0.1:5432/bank_test'
       CLICKER_DATABASE_URL: 'sqlite:////tmp/bank-postgres-clicker.db'
     steps:
+      - name: Start native PostgreSQL 16
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          sudo pg_ctlcluster 16 main start || sudo pg_ctlcluster 16 main status
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE bank WITH LOGIN SUPERUSER PASSWORD 'bank_test';"
+          sudo -u postgres createdb -O bank bank_test
+          pg_isready -h localhost -p 5432
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
