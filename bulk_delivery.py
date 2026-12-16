@@ -1,5 +1,4 @@
 """Bounded cache of unavailable private recipients; never changes game registration."""
-import time
 import os
 import json
 import logging
@@ -7,7 +6,6 @@ from pathlib import Path
 from collections import OrderedDict
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
-_TTL = 6 * 60 * 60
 _MAX = 5000
 _unavailable = OrderedDict()
 _store = None
@@ -20,10 +18,9 @@ def load_cache(path):
     _store = Path(path)
     try:
         rows = json.loads(_store.read_text())
-        now = time.time()
         for uid, expiry, reason in rows[-_MAX:]:
-            if type(uid) is int and uid > 0 and reason in ('blocked', 'missing', 'deactivated') and expiry > now:
-                _unavailable[uid] = (time.monotonic() + min(expiry - now, _TTL), reason)
+            if type(uid) is int and uid > 0 and reason in ('blocked', 'missing', 'deactivated'):
+                _unavailable[uid] = reason
     except FileNotFoundError:
         pass
     except (OSError, ValueError, TypeError):
@@ -36,9 +33,7 @@ def flush_cache():
     if not _dirty or _store is None:
         return
     try:
-        now = time.monotonic()
-        rows = [[uid, time.time() + expiry - now, reason]
-                for uid, (expiry, reason) in _unavailable.items() if expiry > now]
+        rows = [[uid, None, reason] for uid, reason in _unavailable.items()]
         _store.parent.mkdir(parents=True, exist_ok=True)
         tmp = _store.with_suffix('.tmp')
         tmp.write_text(json.dumps(rows))
@@ -79,7 +74,7 @@ def remember_failure(chat_id, error):
     reason = failure_reason(chat_id, error)
     if reason:
         _dirty = True
-        _unavailable[chat_id] = (time.monotonic() + _TTL, reason)
+        _unavailable[chat_id] = reason
         _unavailable.move_to_end(chat_id)
         while len(_unavailable) > _MAX:
             _unavailable.popitem(last=False)
@@ -87,13 +82,7 @@ def remember_failure(chat_id, error):
 
 
 def known_failure(chat_id):
-    value = _unavailable.get(chat_id)
-    if value is None:
-        return None
-    if value[0] <= time.monotonic():
-        _unavailable.pop(chat_id, None)
-        return None
-    return value[1]
+    return _unavailable.get(chat_id)
 
 
 def clear_failure(chat_id):
