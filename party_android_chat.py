@@ -177,7 +177,7 @@ class Chat:
             # All mutations retain the existing exclusive transaction lock.
             read_only = action in ('sync','chat_live_revision','chat_delta',
                                    'notifications','notification_settings','realtime_state',
-                                   'release_latest','update_gate','profile','messages','about_get','voice_get')
+                                   'release_latest','update_gate','profile','messages','about_get','voice_get','voice_status')
             if conn.dialect.name == 'sqlite':
                 conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
             elif conn.dialect.name == 'postgresql':
@@ -530,6 +530,13 @@ class Chat:
                 rows = [dict(m) for m in conn.execute(q.order_by(MSG.c.id.asc() if after is not None else MSG.c.id.desc()).limit(limit)).mappings()]
                 enrich(rows)
                 return {'messages':rows if after is not None else list(reversed(rows)), 'pinned':r['pinned'], 'next_before':rows[-1]['id'] if after is None and len(rows)==limit else None,'more_after':after is not None and len(rows)==limit,'revision':revision(rid),'epoch':counter('scm_epoch',lambda:0) if rid=='scm' else 0,'server_time':now}
+            if action == 'voice_status':
+                ids=data.get('ids')
+                if not isinstance(ids,list) or len(ids)>200:
+                    raise ChatError('invalid_request')
+                ids={number(mid,1) for mid in ids}
+                existing=set(conn.scalars(select(VOICE.c.message).join(MSG,VOICE.c.message==MSG.c.id).where(MSG.c.room==rid,MSG.c.deleted.is_(False),VOICE.c.message.in_(ids)))) if ids else set()
+                return {'deleted':sorted(ids-existing)}
             if action == 'voice_get':
                 m=message(data.get('id'))
                 voice=conn.execute(select(VOICE).where(VOICE.c.message==m['id'])).mappings().first()
@@ -712,7 +719,7 @@ def install_routes(app):
     from models import engine
     from party_android_auth import enabled
     service = Chat(engine)
-    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','voice_send','voice_get','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','gender_set','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','update_gate','update_publish','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment','stars_invoice'}
+    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','voice_send','voice_get','voice_status','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','gender_set','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','update_gate','update_publish','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment','stars_invoice'}
     async def endpoint(request):
         def response(data,status=200):
             return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
