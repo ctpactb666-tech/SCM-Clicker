@@ -43,10 +43,16 @@ def configured():
 
 
 @contextmanager
-def locked(engine, read_only=False):
+def locked(engine, read_only=False, background=False):
     with engine.begin() as conn:
         if conn.dialect.name == 'sqlite': conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
-        elif conn.dialect.name == 'postgresql': conn.execute(text('SELECT pg_advisory_xact_lock_shared(1935894637, 35)' if read_only else 'SELECT pg_advisory_xact_lock(1935894637, 35)'))
+        elif conn.dialect.name == 'postgresql':
+            if background and not read_only:
+                if not conn.scalar(text('SELECT pg_try_advisory_xact_lock(1935894637, 35)')):
+                    yield None
+                    return
+            else:
+                conn.execute(text('SELECT pg_advisory_xact_lock_shared(1935894637, 35)' if read_only else 'SELECT pg_advisory_xact_lock(1935894637, 35)'))
         else: raise RuntimeError('unsupported database')
         yield conn
 
@@ -83,12 +89,13 @@ def security_events(conn, uid, session_hash, now):
                  expires=r.expires_at,read=False) for r in rows]
 
 
-def claim(engine, installation, now=None, actor=None, live=None, enabled_providers=None):
+def claim(engine, installation, now=None, actor=None, live=None, enabled_providers=None, background=False):
     from party_android_chat import DEVICE, PUSH_LOG, ChatError, actor_by_hash
     from party_android_notifications import handle, live_events
     now=time.time() if now is None else now
     actor=actor or actor_by_hash
-    with locked(engine) as conn:
+    with locked(engine, background=background) as conn:
+        if conn is None: return None
         d=conn.execute(select(DEVICE).where(DEVICE.c.installation==installation)).mappings().first()
         if not d: return None
         try:
@@ -267,7 +274,7 @@ def install_worker(app, engine):
                     cursor=ids[-1] if len(ids)==BATCH else ''
                     for installation in ids:
                         providers={name for name,ready in (('fcm',fcm_configured()),('hms',hms_configured())) if ready}
-                        job=await run_background_db(claim,engine,installation,None,None,None,providers)
+                        job=await run_background_db(claim,engine,installation,None,None,None,providers,True)
                         if job:
                             provider=hms if job['token'].startswith('hms:') else fcm
                             result=await provider.send(http,job)
