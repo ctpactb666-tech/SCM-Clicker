@@ -72,7 +72,7 @@ VOICE = Table('party_chat_voice', ROOM.metadata,
     Column('audio', LargeBinary, nullable=False),
     Column('duration_ms', Integer, nullable=False))
 VOICE_MAX_BYTES = 720_000
-VOICE_STORAGE_LIMIT = 256 * 1024 * 1024
+VOICE_STORAGE_LIMIT = 300 * 1024 * 1024
 SCM_CHAT_LIMIT = 100_000
 DELETE_WINDOW = 2 * 86400
 EDIT_WINDOW = 5 * 60
@@ -563,9 +563,6 @@ class Chat:
                     if saved:
                         if saved['fingerprint']!=fingerprint: raise ChatError('key_conflict',409)
                         return {'id':saved['message_id'],'duplicate':True,'cleared':not bool(conn.scalar(select(MSG.c.id).where(MSG.c.id==saved['message_id'],MSG.c.deleted.is_(False))))}
-                if audio is not None:
-                    used=conn.scalar(select(func.coalesce(func.sum(func.length(VOICE.c.audio)),0))) or 0
-                    if used+len(audio)>VOICE_STORAGE_LIMIT: raise ChatError('voice_storage_full',507)
                 if conn.scalar(select(func.count()).select_from(MSG).where(MSG.c.uid==uid,MSG.c.created>now-10)) >= 8:
                     raise ChatError('rate_limited',429)
                 reply = data.get('reply_to')
@@ -591,6 +588,23 @@ class Chat:
                     set_counter('scm_count',count+1)
                 # The same exclusive lock covers clearing and insertion. Clearing
                 # preserves this high-water mark, even if the last message is removed.
+                if audio is not None:
+                    # All chat writes share the transaction lock; evict globally by message ID.
+                    used=conn.scalar(select(func.coalesce(func.sum(func.length(VOICE.c.audio)),0))) or 0
+                    while used+len(audio)>VOICE_STORAGE_LIMIT:
+                        oldest=conn.execute(select(VOICE.c.message,func.length(VOICE.c.audio).label('size'),MSG.c.room).select_from(VOICE.join(MSG,VOICE.c.message==MSG.c.id)).order_by(VOICE.c.message).limit(1)).mappings().first()
+                        if oldest is None:
+                            raise ChatError('voice_storage_full',507)
+                        expired=oldest['message']
+                        room=oldest['room']
+                        conn.execute(delete(VOICE).where(VOICE.c.message==expired))
+                        conn.execute(delete(REACT).where(REACT.c.message==expired))
+                        conn.execute(update(MSG).where(MSG.c.id==expired).values(deleted=True,body=''))
+                        conn.execute(update(ROOM).where(ROOM.c.id==room,ROOM.c.pinned==expired).values(pinned=None))
+                        bump(room,expired)
+                        used-=oldest['size']
+                        if reply==expired:
+                            reply=None
                 mid=high+1
                 set_counter('message_id',mid)
                 conn.execute(insert(MSG).values(id=mid,room=rid,uid=uid,body=body,nickname=nickname,role=role,created=now,reply_to=reply,deleted=False))
