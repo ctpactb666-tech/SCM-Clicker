@@ -116,12 +116,19 @@ def claim(engine, installation, now=None, actor=None, live=None, enabled_provide
             active=set(feed['active_staff_tasks'])
             previous=conn.scalars(select(PUSH_LOG.c.event).where(PUSH_LOG.c.installation==installation,PUSH_LOG.c.state=='sent',PUSH_LOG.c.event.like('staff_receipt:%'))).all()
             events.extend(dict(id='staff_done:'+key.split(':',1)[1],kind='staff_done',created=now,expires=now+300,read=False) for key in previous if key not in active)
+        eligible=[]
         for event in events:
             # Never replay historical inbox on first registration. An active reminder can still arrive.
             if event['read'] or event['expires']<=now or (event['created']<d['updated'] and event['kind'] not in ('reminder','staff_receipt','staff_done','invite','security')): continue
             if event['kind']=='update' and event['version_code']<=d['version_code']: continue
+            eligible.append(event)
+        if not eligible: return None
+        existing={row['event']:row for row in conn.execute(select(PUSH_LOG).where(
+            PUSH_LOG.c.installation==installation,
+            PUSH_LOG.c.event.in_([event['id'] for event in eligible]))).mappings()}
+        for event in eligible:
             where=(PUSH_LOG.c.installation==installation,PUSH_LOG.c.event==event['id'])
-            old=conn.execute(select(PUSH_LOG).where(*where)).mappings().first()
+            old=existing.get(event['id'])
             if old and (old['state'] in ('sent','failed') or old['attempts']>=MAX_ATTEMPTS or old['next_try']>now): continue
             attempts=old['attempts']+1 if old else 1
             values=dict(push_hash=d['push_hash'],state='pending',attempts=attempts,next_try=now+max(120,60*2**attempts),updated=now)
