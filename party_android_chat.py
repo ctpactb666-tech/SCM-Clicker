@@ -42,6 +42,14 @@ def install(md):
         Column('action', String(32), nullable=False), Column('target', BigInteger),
         Column('created', Float, nullable=False))
     install_chat_sync(md)
+    # Separate table preserves compatibility with existing profile schemas.
+    GENDER = Table('party_android_profile_gender', md,
+        Column('uid', BigInteger, primary_key=True),
+        Column('gender', String(6), nullable=False))
+    VOICE = Table('party_chat_voice', md,
+        Column('message', Integer, ForeignKey(messages.c.id, ondelete='CASCADE'), primary_key=True),
+        Column('audio', LargeBinary, nullable=False),
+        Column('duration_ms', Integer, nullable=False))
     return rooms, members, messages, reactions, mutes, audit
 
 
@@ -63,14 +71,8 @@ CHAT_COUNTER=ROOM.metadata.tables['party_chat_counters']
 SEND_KEY=ROOM.metadata.tables['party_chat_send_keys']
 CHAT_CHANGE=ROOM.metadata.tables['party_chat_scm_changes']
 PROFILE, DETAILS, READ = install_profiles(ROOM.metadata)
-# Separate table preserves compatibility with existing profile schemas.
-GENDER = Table('party_android_profile_gender', ROOM.metadata,
-    Column('uid', BigInteger, primary_key=True),
-    Column('gender', String(6), nullable=False))
-VOICE = Table('party_chat_voice', ROOM.metadata,
-    Column('message', Integer, ForeignKey(MSG.c.id, ondelete='CASCADE'), primary_key=True),
-    Column('audio', LargeBinary, nullable=False),
-    Column('duration_ms', Integer, nullable=False))
+GENDER=ROOM.metadata.tables['party_android_profile_gender']
+VOICE=ROOM.metadata.tables['party_chat_voice']
 VOICE_MAX_BYTES = 720_000
 VOICE_STORAGE_LIMIT = 300 * 1024 * 1024
 SCM_CHAT_LIMIT = 100_000
