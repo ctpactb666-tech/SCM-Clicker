@@ -1,4 +1,6 @@
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import AsyncMock,patch
 from types import SimpleNamespace
 from aiogram.exceptions import TelegramForbiddenError,TelegramBadRequest,TelegramRetryAfter
@@ -53,3 +55,21 @@ class BulkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         with patch('handlers.asyncio.sleep',new=AsyncMock()):
             self.assertTrue(await handlers.safe_send_message(bot,123,'test'))
         self.assertEqual(bot.send_message.await_count,2);self.assertIsNone(bulk_delivery.known_failure(123))
+
+    def test_cache_survives_restart_and_contact_clears_persisted_status(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'cache.json'
+            try:
+                bulk_delivery.load_cache(path)
+                bulk_delivery.remember_failure(123, TelegramForbiddenError(self.method,'bot was blocked by the user'))
+                bulk_delivery.flush_cache()
+                bulk_delivery._unavailable.clear()
+                bulk_delivery.load_cache(path)
+                self.assertEqual(bulk_delivery.known_failure(123),'blocked')
+                bulk_delivery.clear_failure(123)
+                bulk_delivery.flush_cache()
+                bulk_delivery.load_cache(path)
+                self.assertIsNone(bulk_delivery.known_failure(123))
+            finally:
+                bulk_delivery._store = None
+                bulk_delivery._dirty = False
