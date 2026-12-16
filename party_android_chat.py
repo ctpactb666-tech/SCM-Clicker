@@ -4,8 +4,10 @@ import uuid
 import hashlib
 import json
 import re
+import base64
+import binascii
 from sqlalchemy import (MetaData, Table, Column, String, Text, BigInteger, Integer,
-                        Float, Boolean, ForeignKey, Index, select, insert, update,
+                        Float, Boolean, LargeBinary, ForeignKey, Index, select, insert, update,
                         delete, func, and_, or_, text)
 from sqlalchemy.orm import Session
 from party_android_profiles import install as install_profiles, upsert, normalize_avatar, PRESENCE_TTL
@@ -40,6 +42,14 @@ def install(md):
         Column('action', String(32), nullable=False), Column('target', BigInteger),
         Column('created', Float, nullable=False))
     install_chat_sync(md)
+    # Separate table preserves compatibility with existing profile schemas.
+    GENDER = Table('party_android_profile_gender', md,
+        Column('uid', BigInteger, primary_key=True),
+        Column('gender', String(6), nullable=False))
+    VOICE = Table('party_chat_voice', md,
+        Column('message', Integer, ForeignKey(messages.c.id, ondelete='CASCADE'), primary_key=True),
+        Column('audio', LargeBinary, nullable=False),
+        Column('duration_ms', Integer, nullable=False))
     return rooms, members, messages, reactions, mutes, audit
 
 
@@ -61,6 +71,10 @@ CHAT_COUNTER=ROOM.metadata.tables['party_chat_counters']
 SEND_KEY=ROOM.metadata.tables['party_chat_send_keys']
 CHAT_CHANGE=ROOM.metadata.tables['party_chat_scm_changes']
 PROFILE, DETAILS, READ = install_profiles(ROOM.metadata)
+GENDER=ROOM.metadata.tables['party_android_profile_gender']
+VOICE=ROOM.metadata.tables['party_chat_voice']
+VOICE_MAX_BYTES = 720_000
+VOICE_STORAGE_LIMIT = 300 * 1024 * 1024
 SCM_CHAT_LIMIT = 100_000
 DELETE_WINDOW = 2 * 86400
 EDIT_WINDOW = 5 * 60
@@ -163,7 +177,7 @@ class Chat:
             # All mutations retain the existing exclusive transaction lock.
             read_only = action in ('sync','chat_live_revision','chat_delta',
                                    'notifications','notification_settings','realtime_state',
-                                   'release_latest','update_gate','profile','messages','about_get')
+                                   'release_latest','update_gate','profile','messages','about_get','voice_get','voice_status')
             if conn.dialect.name == 'sqlite':
                 conn.exec_driver_sql('BEGIN' if read_only else 'BEGIN IMMEDIATE')
             elif conn.dialect.name == 'postgresql':
@@ -256,10 +270,17 @@ class Chat:
             if action == 'heartbeat':
                 upsert(conn,PROFILE,{'uid':uid},{'last_seen':now})
                 return {'online':True,'ttl':PRESENCE_TTL}
+            if action == 'gender_set':
+                gender=data.get('gender')
+                if gender not in ('male','female'):
+                    raise ChatError('invalid_gender')
+                upsert(conn,GENDER,{'uid':uid},{'gender':gender})
+                return {'gender':gender}
             if action == 'profile':
                 # Profile metadata never needs the stored avatar bytes.
                 meta=conn.execute(select(PROFILE.c.last_seen,PROFILE.c.avatar_version).where(PROFILE.c.uid==uid)).mappings().first()
-                return {'uid':uid,'nickname':nickname,'role':role,**profile_meta(meta)}
+                return {'uid':uid,'nickname':nickname,'role':role,**profile_meta(meta),
+                        'gender':conn.scalar(select(GENDER.c.gender).where(GENDER.c.uid==uid))}
             if action == 'avatar_set':
                 if 'avatar' not in data: raise ChatError('invalid_request')
                 return change_avatar(PROFILE,{'uid':uid},get_profile(uid))
@@ -323,6 +344,7 @@ class Chat:
                 if not row or (not root and (row['archived'] or not allowed(row))): raise ChatError('not_found',404)
                 if row['kind']=='support': raise ChatError('forbidden',403)
                 ids=select(MSG.c.id).where(MSG.c.room==rid)
+                conn.execute(delete(VOICE).where(VOICE.c.message.in_(ids)))
                 conn.execute(delete(REACT).where(REACT.c.message.in_(ids)))
                 for table in (READ,DETAILS,MUTE,MEMBER,MSG):
                     conn.execute(delete(table).where(table.c.room==rid))
@@ -409,7 +431,8 @@ class Chat:
                             identity=registered_identity(session,target)
                         if identity: name=identity[0][:100]
                         target_role=live_roles()(target)
-                    return {'uid':target,'nickname':name,'role':target_role,**profile_meta(p)}
+                    return {'uid':target,'nickname':name,'role':target_role,**profile_meta(p),
+                            'gender':conn.scalar(select(GENDER.c.gender).where(GENDER.c.uid==target))}
                 return {'avatar':p['avatar'] if p else None,'avatar_version':p['avatar_version'] if p else None,'mime':'image/jpeg'}
             if action == 'mark_read':
                 mid=number(data.get('id'))
@@ -437,6 +460,7 @@ class Chat:
                 high=counter('message_id',lambda:conn.scalar(select(func.max(MSG.c.id))))
                 set_counter('message_id',max(high,conn.scalar(select(func.max(MSG.c.id))) or 0))
                 ids=select(MSG.c.id).where(MSG.c.room=='scm')
+                conn.execute(delete(VOICE).where(VOICE.c.message.in_(ids)))
                 conn.execute(delete(REACT).where(REACT.c.message.in_(ids)))
                 count=conn.execute(delete(MSG).where(MSG.c.room=='scm')).rowcount
                 conn.execute(delete(READ).where(READ.c.room=='scm'))
@@ -458,11 +482,17 @@ class Chat:
                     for mid, emoji, count in conn.execute(select(REACT.c.message,REACT.c.emoji,func.count()).where(REACT.c.message.in_([m['id'] for m in rows])).group_by(REACT.c.message,REACT.c.emoji)):
                         counts.setdefault(mid,{})[emoji] = count
                 profiles={p['uid']:p for p in conn.execute(select(PROFILE.c.uid,PROFILE.c.avatar_version,PROFILE.c.last_seen).where(PROFILE.c.uid.in_({m['uid'] for m in rows}))).mappings()} if rows else {}
+                genders=dict(conn.execute(select(GENDER.c.uid,GENDER.c.gender).where(GENDER.c.uid.in_({m['uid'] for m in rows}))).all()) if rows else {}
+                voices=dict(conn.execute(select(VOICE.c.message,VOICE.c.duration_ms).where(VOICE.c.message.in_([m['id'] for m in rows]))).all()) if rows else {}
                 roles=live_roles() if rows else None
                 for m in rows:
                     m['current_role']=roles(m['uid']) if roles else m['role']
                     m['reactions'] = counts.get(m['id'],{})
                     m.update(profile_meta(profiles.get(m['uid'])))
+                    m['gender']=genders.get(m['uid'])
+                    if m['id'] in voices:
+                        m['voice_duration_ms']=voices[m['id']]
+                        m['kind']='voice'
                 return rows
             if action == 'chat_delta':
                 if rid!='scm': raise ChatError('invalid_request')
@@ -500,11 +530,42 @@ class Chat:
                 rows = [dict(m) for m in conn.execute(q.order_by(MSG.c.id.asc() if after is not None else MSG.c.id.desc()).limit(limit)).mappings()]
                 enrich(rows)
                 return {'messages':rows if after is not None else list(reversed(rows)), 'pinned':r['pinned'], 'next_before':rows[-1]['id'] if after is None and len(rows)==limit else None,'more_after':after is not None and len(rows)==limit,'revision':revision(rid),'epoch':counter('scm_epoch',lambda:0) if rid=='scm' else 0,'server_time':now}
-            if action == 'send':
+            if action == 'voice_status':
+                ids=data.get('ids')
+                if not isinstance(ids,list) or len(ids)>200:
+                    raise ChatError('invalid_request')
+                ids={number(mid,1) for mid in ids}
+                existing=set(conn.scalars(select(VOICE.c.message).join(MSG,VOICE.c.message==MSG.c.id).where(MSG.c.room==rid,MSG.c.deleted.is_(False),VOICE.c.message.in_(ids)))) if ids else set()
+                return {'deleted':sorted(ids-existing)}
+            if action == 'voice_get':
+                m=message(data.get('id'))
+                voice=conn.execute(select(VOICE).where(VOICE.c.message==m['id'])).mappings().first()
+                if not voice: raise ChatError('not_found',404)
+                return {'audio':base64.b64encode(voice['audio']).decode('ascii'),'duration_ms':voice['duration_ms'],'mime':'audio/mp4'}
+            if action in ('send','voice_send'):
                 can_write()
-                body = string(data.get('body'),2000)
+                audio=None
+                duration=None
+                if action=='voice_send':
+                    duration=number(data.get('duration_ms'),250,180000)
+                    encoded=data.get('audio')
+                    if not isinstance(encoded,str) or len(encoded)>((VOICE_MAX_BYTES+2)//3)*4:
+                        raise ChatError('invalid_voice')
+                    try: audio=base64.b64decode(encoded,validate=True)
+                    except (ValueError,binascii.Error): raise ChatError('invalid_voice')
+                    if not 16<=len(audio)<=VOICE_MAX_BYTES or audio[4:8]!=b'ftyp':
+                        raise ChatError('invalid_voice')
+                    from party_android_voice import validate_voice
+                    try: duration=validate_voice(audio,duration)
+                    except ValueError: raise ChatError('invalid_voice')
+                    body='Голосовое сообщение'
+                else:
+                    body = string(data.get('body'),2000)
                 key=data.get('client_key')
+                if audio is not None and key is None: raise ChatError('invalid_key')
                 fingerprint=hashlib.sha256(json.dumps([rid,body,data.get('reply_to')],ensure_ascii=False).encode()).hexdigest()
+                if audio is not None:
+                    fingerprint=hashlib.sha256((fingerprint+hashlib.sha256(audio).hexdigest()+str(duration)).encode()).hexdigest()
                 if key is not None:
                     if not isinstance(key,str) or not re.fullmatch(r'[0-9a-f]{32}',key): raise ChatError('invalid_key')
                     saved=conn.execute(select(SEND_KEY).where(SEND_KEY.c.uid==uid,SEND_KEY.c.key==key)).mappings().first()
@@ -536,9 +597,28 @@ class Chat:
                     set_counter('scm_count',count+1)
                 # The same exclusive lock covers clearing and insertion. Clearing
                 # preserves this high-water mark, even if the last message is removed.
+                if audio is not None:
+                    # All chat writes share the transaction lock; evict globally by message ID.
+                    used=conn.scalar(select(func.coalesce(func.sum(func.length(VOICE.c.audio)),0))) or 0
+                    while used+len(audio)>VOICE_STORAGE_LIMIT:
+                        oldest=conn.execute(select(VOICE.c.message,func.length(VOICE.c.audio).label('size'),MSG.c.room).select_from(VOICE.join(MSG,VOICE.c.message==MSG.c.id)).order_by(VOICE.c.message).limit(1)).mappings().first()
+                        if oldest is None:
+                            raise ChatError('voice_storage_full',507)
+                        expired=oldest['message']
+                        room=oldest['room']
+                        conn.execute(delete(VOICE).where(VOICE.c.message==expired))
+                        conn.execute(delete(REACT).where(REACT.c.message==expired))
+                        conn.execute(update(MSG).where(MSG.c.id==expired).values(deleted=True,body=''))
+                        conn.execute(update(ROOM).where(ROOM.c.id==room,ROOM.c.pinned==expired).values(pinned=None))
+                        bump(room,expired)
+                        used-=oldest['size']
+                        if reply==expired:
+                            reply=None
                 mid=high+1
                 set_counter('message_id',mid)
                 conn.execute(insert(MSG).values(id=mid,room=rid,uid=uid,body=body,nickname=nickname,role=role,created=now,reply_to=reply,deleted=False))
+                if audio is not None:
+                    conn.execute(insert(VOICE).values(message=mid,audio=audio,duration_ms=duration))
                 if key is not None:
                     conn.execute(delete(SEND_KEY).where(SEND_KEY.c.expires<now))
                     conn.execute(insert(SEND_KEY).values(uid=uid,key=key,fingerprint=fingerprint,message_id=mid,expires=now+7*86400))
@@ -558,6 +638,7 @@ class Chat:
                 mids=[m['id'] for m in targets if not m['deleted']]
                 if not mids: return {'ok':True,'deleted':0}
                 conn.execute(update(MSG).where(MSG.c.room==rid,MSG.c.id.in_(mids)).values(deleted=True,body=''))
+                conn.execute(delete(VOICE).where(VOICE.c.message.in_(mids)))
                 conn.execute(delete(REACT).where(REACT.c.message.in_(mids)))
                 if r['pinned'] in mids: conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
                 conn.execute(insert(AUDIT),[dict(room=rid,actor=uid,action='delete',target=mid,created=now) for mid in mids])
@@ -573,6 +654,7 @@ class Chat:
                 mid = m['id']
                 if action == 'edit':
                     can_write()
+                    if conn.scalar(select(VOICE.c.message).where(VOICE.c.message==mid)): raise ChatError('invalid_voice')
                     if m['uid'] != uid: raise ChatError('forbidden',403)
                     if now-m['created']>EDIT_WINDOW: raise ChatError('edit_window_expired',403)
                     conn.execute(update(MSG).where(MSG.c.id==mid).values(body=string(data.get('body'),2000),edited=now))
@@ -580,6 +662,7 @@ class Chat:
                     if m['uid'] != uid and not staff: raise ChatError('forbidden',403)
                     if not staff and now-m['created']>DELETE_WINDOW: raise ChatError('delete_window_expired',403)
                     conn.execute(update(MSG).where(MSG.c.id==mid).values(deleted=True,body=''))
+                    conn.execute(delete(VOICE).where(VOICE.c.message==mid))
                     conn.execute(delete(REACT).where(REACT.c.message==mid))
                     if r['pinned']==mid: conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
                     log(rid,'delete',mid)
@@ -602,6 +685,7 @@ class Chat:
                 if not staff: raise ChatError('forbidden',403)
                 if action == 'clear':
                     if data.get('confirm') is not True: raise ChatError('confirmation_required')
+                    conn.execute(delete(VOICE).where(VOICE.c.message.in_(select(MSG.c.id).where(MSG.c.room==rid))))
                     conn.execute(delete(REACT).where(REACT.c.message.in_(select(MSG.c.id).where(MSG.c.room==rid))))
                     count = clear_public() if rid=='scm' else conn.execute(update(MSG).where(MSG.c.room==rid,MSG.c.deleted.is_(False)).values(deleted=True,body='')).rowcount
                     conn.execute(update(ROOM).where(ROOM.c.id==rid).values(pinned=None))
@@ -635,14 +719,14 @@ def install_routes(app):
     from models import engine
     from party_android_auth import enabled
     service = Chat(engine)
-    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','update_gate','update_publish','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment','stars_invoice'}
+    actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','voice_send','voice_get','voice_status','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','gender_set','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','update_gate','update_publish','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment','stars_invoice'}
     async def endpoint(request):
         def response(data,status=200):
             return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return response({'error':'unavailable'},503)
         action = request.match_info['action']
         if action not in actions: return response({'error':'unknown_action'},404)
-        max_size = 360000 if action in ('avatar_set','room_avatar_set') else 16384
+        max_size = 1000000 if action=='voice_send' else 360000 if action in ('avatar_set','room_avatar_set') else 16384
         if request.content_length is None or request.content_length>max_size:
             return response({'error':'invalid_request'},400)
         auth = request.headers.get('Authorization','')
@@ -653,7 +737,7 @@ def install_routes(app):
             return response({'error':'invalid_request'},400)
         try:
             result=await run_background_db(service.call,token,action,data,operation_label=f"android.chat.{action}")
-            if action in ('send','edit','delete','delete_many','reaction','pin','clear','mute') and data.get('room')=='scm':
+            if action in ('send','voice_send','edit','delete','delete_many','reaction','pin','clear','mute') and data.get('room')=='scm':
                 from party_android_delivery import wake_scm_chat
                 wake_scm_chat(app)
             return response(result)

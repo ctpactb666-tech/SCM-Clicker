@@ -1104,11 +1104,11 @@ def payload(db,uid,user=None):
     # достижения) - для карточек в стиле "Тапов / Заработано / Друзей /
     # Рейтинг" на странице профиля.
     total_taps=(db.query(func.coalesce(func.sum(ClickerTap.tap_count),0)).filter_by(user_id=uid).scalar() or 0)+int(a.auto_taps_total or 0)
-    # Public ranking excludes staff before calculating positions.
+    # Rank every non-banned player by tap earnings, never by wallet balance.
     earned=func.coalesce(ClickerAccount.lifetime_clicker_earned,0)+func.coalesce(ClickerAccount.tap_fraction,0)
     ranked=db.query(ClickerAccount.user_id,func.row_number().over(
         order_by=(earned.desc(),ClickerAccount.user_id.asc())).label('rn')
-        ).filter(ClickerAccount.banned.is_(False), ClickerAccount.user_id.notin_(hidden_staff_ids(db))).subquery()
+        ).filter(ClickerAccount.banned.is_(False)).subquery()
     rank=int(db.query(ranked.c.rn).filter(ranked.c.user_id==uid).scalar() or 0)
     # Тот же класс бага, что и с active_slot выше - убираем повторный
     # запрос той же самой строки.
@@ -2018,8 +2018,7 @@ async def leaderboard(req):
         rows=db.query(ClickerAccount.user_id, ClickerAccount.display_name,
             ClickerAccount.username, ClickerAccount.game_tag, ClickerAccount.level,
             ClickerAccount.xp, ClickerAccount.lifetime_clicker_earned,
-            ClickerAccount.tap_fraction).filter(ClickerAccount.banned.is_(False),
-            ClickerAccount.user_id.notin_(hidden_staff_ids(db))).order_by(
+            ClickerAccount.tap_fraction).filter(ClickerAccount.banned.is_(False)).order_by(
             earned.desc(),ClickerAccount.user_id.asc()).limit(100).all()
         out=[{'position':i,'user_id':a.user_id,'name':a.display_name or 'Игрок',
               'username':a.username or '', 'tag':a.game_tag or '',
