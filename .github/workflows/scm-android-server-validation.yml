@@ -106,6 +106,7 @@ jobs:
           conn.close()
           PY
           python -m pytest -q tests/test_party_android_recovery_pipeline.py -k postgres -ra
+          python -m pytest -q tests/test_party_android_push_postgres_lock.py -ra
 
   legacy-upgrade-validation:
     runs-on: ubuntu-latest
