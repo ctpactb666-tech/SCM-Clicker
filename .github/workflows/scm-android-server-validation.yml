@@ -34,12 +34,9 @@ jobs:
       - name: Complete regression
         run: python -m pytest -q -rs -ra
   postgres-validation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
-    services:
-      postgres:
-        image: postgres:16
-        env:
+    env:
           POSTGRES_USER: scm_test
           POSTGRES_PASSWORD: scm_test_only
           POSTGRES_DB: scm_validation
@@ -55,6 +52,14 @@ jobs:
       CLICKER_DATABASE_URL: sqlite:///data/scm-clicker-validation.db
       SCM_PARTY_ANDROID_ENABLED: '0'
     steps:
+      - name: Start native PostgreSQL 16
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          sudo pg_ctlcluster 16 main start || sudo pg_ctlcluster 16 main status
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE scm_test WITH LOGIN SUPERUSER PASSWORD 'scm_test_only';"
+          sudo -u postgres createdb -O scm_test scm_validation
+          pg_isready -h localhost -p 5432
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -109,7 +114,7 @@ jobs:
           python -m pytest -q tests/test_party_android_push_postgres_lock.py -ra
 
   legacy-upgrade-validation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -119,10 +124,7 @@ jobs:
             database: sqlite
           - backend: postgres
             database: postgresql+psycopg2://scm_test:scm_test_only@localhost:5432/scm_validation
-    services:
-      postgres:
-        image: postgres:16
-        env:
+    env:
           POSTGRES_USER: scm_test
           POSTGRES_PASSWORD: scm_test_only
           POSTGRES_DB: scm_validation
@@ -137,6 +139,15 @@ jobs:
       DATABASE_URL: ${{ matrix.database }}
       SCM_PARTY_ANDROID_ENABLED: '0'
     steps:
+      - name: Start native PostgreSQL 16
+        if: matrix.backend == 'postgres'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          sudo pg_ctlcluster 16 main start || sudo pg_ctlcluster 16 main status
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE scm_test WITH LOGIN SUPERUSER PASSWORD 'scm_test_only';"
+          sudo -u postgres createdb -O scm_test scm_validation
+          pg_isready -h localhost -p 5432
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
