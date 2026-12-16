@@ -23,10 +23,12 @@ class BulkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await handlers.safe_send_message(bot,123,'after start'))
         self.assertEqual(bot.send_message.await_count,2)
 
-    async def test_unknown_chat_expiry_and_group_chats_never_cached(self):
+    async def test_unknown_chat_retained_until_contact_and_group_chats_never_cached(self):
         error=TelegramBadRequest(self.method,'chat not found')
-        with patch('bulk_delivery.time.monotonic',return_value=1):bulk_delivery.remember_failure(123,error)
-        with patch('bulk_delivery.time.monotonic',return_value=22000):self.assertIsNone(bulk_delivery.known_failure(123))
+        bulk_delivery.remember_failure(123,error)
+        self.assertEqual(bulk_delivery.known_failure(123),'missing')
+        bulk_delivery.clear_failure(123)
+        self.assertIsNone(bulk_delivery.known_failure(123))
         self.assertIsNone(bulk_delivery.remember_failure(-100,error))
         self.assertIsNone(bulk_delivery.remember_failure(123,TimeoutError('network')))
         self.assertIsNone(bulk_delivery.remember_failure(123,TelegramBadRequest(self.method,"can't parse entities")))
