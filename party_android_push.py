@@ -26,10 +26,20 @@ def install(md):
         Column('updated', Float, nullable=False, index=True))
 
 
-def configured():
+def fcm_configured():
     return (os.getenv('SCM_PARTY_FCM_ENABLED') == '1' and
             bool(re.fullmatch(r'[a-z][a-z0-9-]{4,62}', os.getenv('SCM_PARTY_FCM_PROJECT',''))) and
             bool(os.getenv('SCM_PARTY_FCM_CREDENTIALS_JSON') or os.getenv('GOOGLE_APPLICATION_CREDENTIALS')))
+
+
+def hms_configured():
+    return (os.getenv('SCM_PARTY_HMS_ENABLED') == '1' and
+            bool(re.fullmatch(r'[0-9]{6,32}', os.getenv('SCM_PARTY_HMS_APP_ID',''))) and
+            bool(os.getenv('SCM_PARTY_HMS_CLIENT_SECRET')))
+
+
+def configured():
+    return fcm_configured() or hms_configured()
 
 
 @contextmanager
@@ -81,6 +91,9 @@ def claim(engine, installation, now=None, actor=None, live=None):
     with locked(engine) as conn:
         d=conn.execute(select(DEVICE).where(DEVICE.c.installation==installation)).mappings().first()
         if not d: return None
+        if d['push_token'].startswith('hms:'):
+            if not hms_configured(): return None
+        elif not fcm_configured(): return None
         try:
             uid, role, _=actor(conn,d['session_hash'])
             if uid!=d['uid']: raise ChatError('access_denied',403)
@@ -181,6 +194,49 @@ class FCM:
             return 'retry'
 
 
+class HMS:
+    def __init__(self):
+        self.token = None
+        self.expires = 0
+
+    async def access_token(self, http):
+        if self.token and time.monotonic() < self.expires:
+            return self.token
+        async with http.post('https://oauth-login.cloud.huawei.com/oauth2/v3/token',
+            data={'grant_type':'client_credentials','client_id':os.environ['SCM_PARTY_HMS_APP_ID'],
+                  'client_secret':os.environ['SCM_PARTY_HMS_CLIENT_SECRET']},allow_redirects=False) as r:
+            if r.status != 200: raise RuntimeError('HMS authorization failed')
+            data = await r.json(content_type=None)
+            self.token = data['access_token']
+            self.expires = time.monotonic() + max(0,int(data['expires_in'])-60)
+            return self.token
+
+    async def send(self, http, job):
+        if job['expires'] <= time.time(): return 'failed'
+        try:
+            token = await self.access_token(http)
+            ttl = min(300,int(job['expires']-time.time()))
+            if ttl <= 0: return 'failed'
+            app_id = os.environ['SCM_PARTY_HMS_APP_ID']
+            message = {'validate_only':False,'message':{'token':[job['token'][4:]],
+                'data':json.dumps(payload(job)['message']['data']),
+                'android':{'urgency':'HIGH','ttl':f'{ttl}s'}}}
+            async with http.post(f'https://push-api.cloud.huawei.com/v1/{app_id}/messages:send',
+                headers={'Authorization':'Bearer '+token},json=message,allow_redirects=False) as r:
+                if r.status in (401,403):
+                    self.token = None
+                    return 'retry'
+                if r.status == 429 or r.status >= 500: return 'retry'
+                if r.status != 200: return 'failed'
+                data = await r.json(content_type=None)
+                if str(data.get('code')) == '80000000': return 'sent'
+                # Do not delete registrations on ambiguous provider responses.
+                return 'retry'
+        except Exception:
+            LOG.warning('SCM Party HMS request failed')
+            return 'retry'
+
+
 def install_worker(app, engine):
     from aiohttp import ClientSession, ClientTimeout
     from db_offload import run_background_db
@@ -196,7 +252,7 @@ def install_worker(app, engine):
         finally:
             with _lock: _subscribers.discard(listener)
     async def deliver(signal):
-        provider=FCM(); cursor=''
+        fcm=FCM(); hms=HMS(); cursor=''
         async with ClientSession(timeout=ClientTimeout(total=15)) as http:
             while enabled() and configured():
                 signal.clear()
@@ -206,6 +262,7 @@ def install_worker(app, engine):
                     for installation in ids:
                         job=await run_background_db(claim,engine,installation)
                         if job:
+                            provider=hms if job['token'].startswith('hms:') else fcm
                             result=await provider.send(http,job)
                             await run_background_db(finish,engine,job,result)
                 except Exception:
