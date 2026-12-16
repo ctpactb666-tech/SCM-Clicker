@@ -37,17 +37,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-          POSTGRES_USER: scm_test
-          POSTGRES_PASSWORD: scm_test_only
-          POSTGRES_DB: scm_validation
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U scm_test -d scm_validation"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 6
-    env:
       DATABASE_URL: postgresql+psycopg2://scm_test:scm_test_only@localhost:5432/scm_validation
       CLICKER_DATABASE_URL: sqlite:///data/scm-clicker-validation.db
       SCM_PARTY_ANDROID_ENABLED: '0'
@@ -124,17 +113,6 @@ jobs:
             database: sqlite
           - backend: postgres
             database: postgresql+psycopg2://scm_test:scm_test_only@localhost:5432/scm_validation
-    env:
-          POSTGRES_USER: scm_test
-          POSTGRES_PASSWORD: scm_test_only
-          POSTGRES_DB: scm_validation
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U scm_test -d scm_validation"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 6
     env:
       DATABASE_URL: ${{ matrix.database }}
       SCM_PARTY_ANDROID_ENABLED: '0'
