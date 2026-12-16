@@ -1315,14 +1315,16 @@ class Database:
             self.db.rollback()
             raise
 
-    def get_collection_entries(self, slot_number: int):
+    def get_collection_entries(self, slot_number: int, *, receipt_statuses=None):
         from models import CollectionEntry
         slot = self.get_collection_slot(slot_number)
         if slot is None:
             return []
-        return (self.db.query(CollectionEntry)
-                .filter_by(collection_id=slot.id)
-                .order_by(CollectionEntry.approved_at.is_(None),
+        query = self.db.query(CollectionEntry).filter_by(collection_id=slot.id)
+        if receipt_statuses is not None:
+            query = query.filter(CollectionEntry.receipt_status.in_(receipt_statuses),
+                                 CollectionEntry.receipt_file_id.is_not(None))
+        return (query.order_by(CollectionEntry.approved_at.is_(None),
                           CollectionEntry.approved_at, CollectionEntry.id).all())
 
     def get_collection_two_invite_recipients(self, exclude_id=None):
