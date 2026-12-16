@@ -152,7 +152,7 @@ class Receipts:
                 if action=='current':
                     if not rnd or not db.is_collection_roster_open(slot):
                         return {'round':rnd,'receipts':[]}
-                    candidates=db.db.query(Participant).filter(Participant.receipt_file_id.is_not(None),Participant.receipt_status.in_(['pending','approved','rejected'])).all() if slot==1 else db.get_collection_entries(2)
+                    candidates=db.db.query(Participant).filter(Participant.receipt_file_id.is_not(None),Participant.receipt_status.in_(['pending','approved','rejected'])).all() if slot==1 else db.get_collection_entries(2, receipt_statuses=('pending','approved','rejected'))
                     result=[]
                     for p in candidates:
                         if not p.receipt_file_id or p.receipt_status not in ('pending','approved','rejected'): continue
@@ -174,7 +174,7 @@ class Receipts:
             with Database() as db:
                 rnd=db.android_round_token(slot)
                 if not rnd or not db.is_collection_roster_open(slot): return {'round':rnd,'receipts':[]}
-                candidates=db.get_pending_receipts() if slot==1 else db.get_collection_entries(2)
+                candidates=db.get_pending_receipts() if slot==1 else db.get_collection_entries(2, receipt_statuses=('pending',))
                 ids=[p.user_id for p in candidates if p.receipt_status=='pending' and p.receipt_file_id]
             result=[]
             for target in ids:
