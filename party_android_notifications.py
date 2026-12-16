@@ -149,10 +149,10 @@ def live_events(conn, uid, now, prefs, snapshot=None):
                     break
     if prefs['receipts']:
         p=Participant.__table__
-        rows=[(1,r.receipt_status,settings.get(f'primary_receipt_token:{uid}') or r.receipt_file_id,r.updated_at) for r in conn.execute(select(p.c.receipt_status,p.c.receipt_file_id,p.c.updated_at).where(p.c.user_id==uid))]
+        rows=[(1,r.receipt_status,settings.get(f'primary_receipt_token:{uid}') or r.receipt_file_id,r.updated_at) for r in conn.execute(select(p.c.receipt_status,p.c.receipt_file_id,p.c.updated_at).where(p.c.user_id==uid,p.c.receipt_status.in_(('pending','approved','rejected'))))]
         if second:
             e=CollectionEntry.__table__
-            rows += [(2,r.receipt_status,r.receipt_file_id,r.approved_at or r.joined_at) for r in conn.execute(select(e.c.receipt_status,e.c.receipt_file_id,e.c.approved_at,e.c.joined_at).where(e.c.user_id==uid,e.c.collection_id==second.id))]
+            rows += [(2,r.receipt_status,r.receipt_file_id,r.approved_at or r.joined_at) for r in conn.execute(select(e.c.receipt_status,e.c.receipt_file_id,e.c.approved_at,e.c.joined_at).where(e.c.user_id==uid,e.c.collection_id==second.id,e.c.receipt_status.in_(('pending','approved','rejected'))))]
             t=CollectionTopup.__table__
             rows += [(2,r.status,f'topup:{r.id}:{r.request_key}',r.reviewed_at) for r in conn.execute(select(t.c.id,t.c.request_key,t.c.status,t.c.reviewed_at).where(t.c.user_id==uid,t.c.collection_id==second.id,t.c.status.in_(('approved','rejected')),t.c.reviewed_at.is_not(None),t.c.reviewed_at>=datetime.fromtimestamp(now-TTL,ZoneInfo(config.BOT_TIMEZONE)).replace(tzinfo=None)).order_by(t.c.reviewed_at.desc()).limit(100))]
         for slot,status,file_id,stamp in rows:
