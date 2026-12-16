@@ -71,12 +71,10 @@ class PartyAndroidSnapshotTests(unittest.TestCase):
             id=5, is_active=True, description="Event", event_day=2, event_month=12,
             event_year=2026, event_time="20:00", total_tickets=100, min_tickets=2,
             raffle_threshold=5, payment_phone="secret")
-        db.get_giveaway_participants.return_value = [
-            SimpleNamespace(user_id=1, tickets=3), SimpleNamespace(user_id=1, tickets=2),
-            SimpleNamespace(user_id=2, tickets=1)]
+        db.get_giveaway_ticket_totals.return_value = {1: 5, 2: 1}
         with patch.dict("os.environ", {"BOT_USERNAME": "SCMPartyBot"}):
             result = public_giveaway(db)
-        db.get_giveaway_participants.assert_called_once_with(5, status="paid")
+        db.get_giveaway_ticket_totals.assert_called_once_with(5)
         self.assertEqual((result["participants"], result["confirmed_tickets"], result["eligible"]), (2, 6, 1))
         self.assertEqual(result["title"], "Event")
         self.assertNotIn("payment_phone", result)

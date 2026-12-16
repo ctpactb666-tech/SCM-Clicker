@@ -1315,14 +1315,16 @@ class Database:
             self.db.rollback()
             raise
 
-    def get_collection_entries(self, slot_number: int):
+    def get_collection_entries(self, slot_number: int, *, receipt_statuses=None):
         from models import CollectionEntry
         slot = self.get_collection_slot(slot_number)
         if slot is None:
             return []
-        return (self.db.query(CollectionEntry)
-                .filter_by(collection_id=slot.id)
-                .order_by(CollectionEntry.approved_at.is_(None),
+        query = self.db.query(CollectionEntry).filter_by(collection_id=slot.id)
+        if receipt_statuses is not None:
+            query = query.filter(CollectionEntry.receipt_status.in_(receipt_statuses),
+                                 CollectionEntry.receipt_file_id.is_not(None))
+        return (query.order_by(CollectionEntry.approved_at.is_(None),
                           CollectionEntry.approved_at, CollectionEntry.id).all())
 
     def get_collection_two_invite_recipients(self, exclude_id=None):
@@ -7287,6 +7289,16 @@ class Database:
         if status:
             q = q.filter(GiveawayParticipant.status == status)
         return q.order_by(GiveawayParticipant.created_at).all()
+
+    def get_giveaway_ticket_totals(self, giveaway_id: int):
+        """Paid ticket totals by account, without loading payment records."""
+        from sqlalchemy import case, func
+        tickets = func.coalesce(GiveawayParticipant.tickets, 0)
+        return dict(self.db.query(GiveawayParticipant.user_id,
+                                  func.sum(case((tickets > 0, tickets), else_=0)))
+                    .filter(GiveawayParticipant.giveaway_id == giveaway_id,
+                            GiveawayParticipant.status == 'paid')
+                    .group_by(GiveawayParticipant.user_id).all())
 
     def get_giveaway_participant(self, participant_id: int) -> Optional[GiveawayParticipant]:
         return self.db.query(GiveawayParticipant).filter(GiveawayParticipant.id == participant_id).first()

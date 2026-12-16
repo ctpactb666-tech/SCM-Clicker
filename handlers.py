@@ -1,4 +1,4 @@
-from bulk_delivery import remember_failure, clear_failure, skipped_delivery
+from bulk_delivery import remember_failure, clear_failure, skipped_delivery, known_failure
 from private_replies import private_reply, cleanup_reply
 from roster_pagination import split_roster_message
 from delivery_reports import (record_delivery_failure, send_delivery_failure_report, load_report, render_report,
@@ -24750,8 +24750,13 @@ async def admin_update_broadcast_send(callback: CallbackQuery):
     delivery_failures = {}
     sent_count = 0
     for uid in pending_ids:
+        chat_id = resolve_chat_id(uid)
+        reason = known_failure(chat_id)
+        if reason:
+            delivery_failures[chat_id] = "cached_" + reason
+            continue
         ok = await send_broadcast_message(
-            callback.bot, resolve_chat_id(uid), saved_text,
+            callback.bot, chat_id, saved_text,
             photo=saved_photo, video=saved_video, document=saved_document,
             delivery_failures=delivery_failures
         )

@@ -97,10 +97,7 @@ def public_giveaway(db):
     giveaway = db.get_active_giveaway()
     if giveaway is None or not giveaway.is_active:
         return None
-    participants = db.get_giveaway_participants(giveaway.id, status="paid")
-    grouped = {}
-    for p in participants:
-        grouped[p.user_id] = grouped.get(p.user_id, 0) + max(0, int(p.tickets or 0))
+    grouped = db.get_giveaway_ticket_totals(giveaway.id)
     threshold = max(1, int(giveaway.raffle_threshold or 1))
     username = os.getenv("BOT_USERNAME", "")
     return {
