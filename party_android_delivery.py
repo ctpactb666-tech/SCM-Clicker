@@ -54,8 +54,13 @@ def handle(conn, uid, role, token, now, action, data):
         if existing and existing['uid'] != uid: raise ChatError('not_found',404)
         conn.execute(delete(DEVICE).where(DEVICE.c.installation==installation,DEVICE.c.uid==uid))
         return {'ok':True}
+    provider = data.get('push_provider', 'fcm')
+    if provider not in ('fcm', 'hms'): raise ChatError('invalid_push_provider')
     push = data.get('push_token'); code = number(data.get('version_code'), 1, 2147483647)
     if not isinstance(push,str) or not re.fullmatch(r'[A-Za-z0-9_:\-.]{16,4096}',push): raise ChatError('invalid_push_token')
+    # Prefix HMS tokens internally; legacy FCM rows remain unchanged.
+    if provider == 'hms': push = 'hms:' + push
+    elif push.startswith('hms:'): raise ChatError('invalid_push_token')
     if existing and existing['uid'] != uid: raise ChatError('device_conflict',409)
     other = conn.execute(select(DEVICE.c.installation,DEVICE.c.uid).where(DEVICE.c.push_hash==digest(push))).first()
     if other and other.installation!=installation: raise ChatError('device_conflict',409)
@@ -66,8 +71,9 @@ def handle(conn, uid, role, token, now, action, data):
         raise ChatError('too_many_devices',409)
     upsert(conn,DEVICE,{'installation':installation},{'uid':uid,'session_hash':digest(token),'push_hash':digest(push),
         'push_token':push,'version_code':code,'updated':now})
-    from party_android_push import configured
-    return {'ok':True,'push_delivery':'fcm_configured' if configured() else 'not_configured'}
+    from party_android_push import fcm_configured, hms_configured
+    ready = hms_configured() if provider == 'hms' else fcm_configured()
+    return {'ok':True,'push_delivery':provider+'_configured' if ready else 'not_configured'}
 
 
 def realtime_state(conn, uid, staff, now, live):
