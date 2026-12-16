@@ -9,6 +9,13 @@ log = logging.getLogger(__name__)
 AUDIT = None
 CONTACT = None
 
+def broadcast_delivery_result(sent, processed, total, destinations):
+    complete = sent == processed == total and all(room['sent'] for room in destinations)
+    return {'ok': complete, 'status': 'completed' if complete else 'incomplete',
+            'sent': sent, 'failed': processed-sent, 'processed': processed,
+            'total': total, 'destinations': destinations}
+
+
 def install(md):
     global AUDIT, CONTACT
     from party_android_shortlists import install as install_shortlists
@@ -812,27 +819,29 @@ def install_routes(app):
                 row.value=json.dumps(payload)
                 db.db.commit()
         sent=0
+        processed=0
         destinations=[]
         failures={}
         try:
             async with Bot(token=config.BOT_TOKEN).context() as bot:
                 for index,target in enumerate(result['recipients'],1):
                     sent+=int(await send_broadcast_message(bot,target,result['text'],delivery_failures=failures,**result.get('media',{})))
-                    if index%10==0:
-                        await run_background_db(persist_delivery,{'status':'running','sent':sent,'processed':index,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.progress')
+                    processed=index
+                    await run_background_db(persist_delivery,{'status':'running','sent':sent,'failed':processed-sent,'processed':processed,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.progress')
                     await asyncio.sleep(.05)
                 rooms=[(get_welcome_chat_id(),get_welcome_topic_id()),(get_broadcast_pin_chat_id(),get_broadcast_pin_topic_id())] if result['mode']=='normal' else [(get_nickname_chat_id(),get_nickname_topic_id())]
                 for chat,topic in dict.fromkeys(rooms):
                     if chat:
                         ok=await send_broadcast_message(bot,chat,result['text'],message_thread_id=topic,**result.get('media',{}))
                         destinations.append({'chat':chat,'topic':topic,'sent':ok})
-            payload={'ok':True,'status':'completed','sent':sent,'total':len(result['recipients']),'destinations':destinations}
+                        await run_background_db(persist_delivery,{'status':'running','sent':sent,'failed':processed-sent,'processed':processed,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.progress')
+            payload=broadcast_delivery_result(sent,processed,len(result['recipients']),destinations)
             await run_background_db(persist_delivery,payload,operation_label='android.broadcast.result')
             return payload
         except (Exception, asyncio.CancelledError) as exc:
             log.warning('Native broadcast delivery incomplete: %s',type(exc).__name__)
             try:
-                await run_background_db(persist_delivery,{'status':'incomplete','sent':sent,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.incomplete')
+                await run_background_db(persist_delivery,{'ok':False,'status':'incomplete','sent':sent,'failed':processed-sent,'processed':processed,'total':len(result['recipients']),'destinations':destinations},operation_label='android.broadcast.incomplete')
             except Exception: log.exception('Could not persist broadcast outcome')
             if isinstance(exc,asyncio.CancelledError): raise
             return {'status':'incomplete'}

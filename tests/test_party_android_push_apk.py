@@ -65,7 +65,27 @@ class PushTests(unittest.TestCase):
         with Session(self.engine) as s: s.add(BotUserBlock(user_id=1001,admin_id=1)); s.commit()
         self.assertIsNone(claim(self.engine,'b'*32))
         with self.engine.connect() as c: self.assertIsNone(c.execute(select(DEVICE).where(DEVICE.c.installation=='b'*32)).first())
+    def test_hms_registration_and_provider_filter(self):
+        with patch.dict(os.environ,{'SCM_PARTY_HMS_ENABLED':'1','SCM_PARTY_HMS_APP_ID':'120306847','SCM_PARTY_HMS_CLIENT_SECRET':'test-only'}):
+            result=self.call(3,'device_register',installation=self.installation,push_token=self.push_token,version_code=38,push_provider='hms')
+            self.assertEqual(result['push_delivery'],'hms_configured')
+        self.now+=1
+        self.call(4,'send',room='scm',body='private text')
+        self.assertIsNone(claim(self.engine,self.installation,self.now,self.actor,enabled_providers={'fcm'}))
+        job=claim(self.engine,self.installation,self.now,self.actor,enabled_providers={'hms'})
+        self.assertEqual(job['token'],'hms:'+self.push_token)
+        self.assertIsNone(self.claim())
+
+    def test_disabled_provider_still_revokes_session(self):
+        def deny(c,h): raise ChatError('access_denied',403)
+        self.assertIsNone(claim(self.engine,self.installation,self.now,deny,enabled_providers=set()))
+        with self.engine.connect() as c: self.assertIsNone(c.execute(select(DEVICE)).first())
+
+    def test_invalid_provider(self):
+        with self.assertRaises(ChatError):
+            self.call(3,'device_register',installation=self.installation,push_token=self.push_token,version_code=38,push_provider='unknown')
+
     def test_config_disabled(self):
-        with patch.dict(os.environ,{'SCM_PARTY_FCM_ENABLED':'0'}): self.assertFalse(configured())
+        with patch.dict(os.environ,{'SCM_PARTY_FCM_ENABLED':'0','SCM_PARTY_HMS_ENABLED':'0'}): self.assertFalse(configured())
 
 

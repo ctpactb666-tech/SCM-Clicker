@@ -2724,25 +2724,25 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
             await handle_giveaway_buy_start(message, state)
             return
 
-        with Database() as db:
-            participant = db.get_participant(user_id)
+        def load_welcome_identity():
+            with Database() as db:
+                participant = db.get_participant(user_id)
+                name = participant.name if participant else None
+                registered = participant is not None
+            return registered, name, is_admin(user_id)
 
-            if participant:
-                is_admin_user = is_admin(user_id)
-                keyboard = await main_keyboard_for(user_id, is_admin_user)
-
-                await message.answer(
-                    f"👋 *С возвращением, {sanitize_text(participant.name)}!*\n\n"
-                    "Вы уже зарегистрированы на SCM Party.\n"
-                    "Для просмотра профиля используйте /profile\n\n"
-                    "👇 Выберите действие:",
-                    reply_markup=keyboard,
-                    parse_mode="Markdown"
-                )
-                return
-
-        is_admin_user = is_admin(user_id)
+        registered, name, is_admin_user = await _run_bot_db(load_welcome_identity)
         keyboard = await main_keyboard_for(user_id, is_admin_user)
+        if registered:
+            await message.answer(
+                f"👋 *С возвращением, {sanitize_text(name)}!*\n\n"
+                "Вы уже зарегистрированы на SCM Party.\n"
+                "Для просмотра профиля используйте /profile\n\n"
+                "👇 Выберите действие:",
+                reply_markup=keyboard,
+                parse_mode="Markdown"
+            )
+            return
 
         await message.answer(
             "🎉 *ДОБРО ПОЖАЛОВАТЬ НА SCM PARTY!* 🎉\n\n"
@@ -4140,18 +4140,24 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
             username=callback.from_user.username,
         )
         return
-    with Database() as db:
-        profile_id = db.get_effective_user_id(callback.from_user.id)
-        slot = db.get_collection_slot(2)
-        entry = db.get_collection_entry(2, profile_id)
-        limits = db.get_collection_two_limits() if slot and slot.status == "open" else {}
-        capacity = db.get_collection_two_capacity() if slot and slot.status == "open" and entry is None else None
-        pending_topups = (
-            sum(t.quantity for t in db.get_collection_two_topups(
-                status="pending_review", user_id=profile_id
-            ) if t.role == entry.role)
-            if entry is not None and entry.role in ("donat", "ruby") else 0
-        )
+    from types import SimpleNamespace
+    def load_second_collection():
+        with Database() as db:
+            profile_id = db.get_effective_user_id(callback.from_user.id)
+            slot = db.get_collection_slot(2)
+            entry = db.get_collection_entry(2, profile_id)
+            limits = db.get_collection_two_limits() if slot and slot.status == "open" else {}
+            capacity = db.get_collection_two_capacity() if slot and slot.status == "open" and entry is None else None
+            pending_topups = (
+                sum(t.quantity for t in db.get_collection_two_topups(
+                    status="pending_review", user_id=profile_id
+                ) if t.role == entry.role)
+                if entry is not None and entry.role in ("donat", "ruby") else 0
+            )
+            slot_view = SimpleNamespace(status=slot.status, settings_json=slot.settings_json, mode=slot.mode) if slot else None
+            entry_view = SimpleNamespace(**{key: getattr(entry, key) for key in ('role', 'receipt_status', 'tickets', 'total_price', 'ruby_amount', 'approved_at')}) if entry else None
+        return profile_id, slot_view, entry_view, limits, capacity, pending_topups
+    profile_id, slot, entry, limits, capacity, pending_topups = await _run_bot_db(load_second_collection)
     await state.update_data(collection_two_profile_id=profile_id)
     if slot is None or slot.status != "open":
         await callback.answer("Сбор №2 сейчас закрыт.", show_alert=True)
@@ -4177,16 +4183,19 @@ async def collection_participation_choice(callback: CallbackQuery, state: FSMCon
         if limits.get("guest", 0) > 0 and guest_mode in ("random", "legacy"):
             options.append([InlineKeyboardButton(text="🎲 Гость", callback_data="scm2_role:guest")])
         if limits.get("guest", 0) > 0 and guest_mode in ("e", "legacy"):
-            with Database() as db:
-                e_guest = db.get_collection_two_e_guest_availability()
-                wallet_chat = db.get_guest_wallet_chat_id()
-                e_balance = db.get_user_plus_total(wallet_chat, callback.from_user.id) if wallet_chat else 0
-            try:
-                from roulette_features import available_guest_passes
-                has_guest_pass = bool(available_guest_passes(callback.from_user.id))
-            except Exception:
-                logger.exception("Guest-pass availability check failed (second)")
-                has_guest_pass = False
+            def load_guest_offer():
+                with Database() as db:
+                    offer = db.get_collection_two_e_guest_availability()
+                    wallet_chat = db.get_guest_wallet_chat_id()
+                    balance = db.get_user_plus_total(wallet_chat, callback.from_user.id) if wallet_chat else 0
+                try:
+                    from roulette_features import available_guest_passes
+                    has_pass = bool(available_guest_passes(callback.from_user.id))
+                except Exception:
+                    logger.exception("Guest-pass availability check failed (second)")
+                    has_pass = False
+                return offer, balance, has_pass
+            e_guest, e_balance, has_guest_pass = await _run_bot_db(load_guest_offer)
             if e_guest["available"] > 0 and (guest_mode == "e" or e_balance >= e_guest["cost"] or has_guest_pass):
                 options.append([InlineKeyboardButton(
                     text=f"🎖 Гость без очереди за {e_guest['cost']} Е",
@@ -4647,222 +4656,226 @@ async def process_join(message: Message, state: FSMContext, real_user_id: int = 
         full_name = full_name if full_name is not None else message.from_user.full_name
         username = username if username is not None else message.from_user.username
 
-        with Database() as db:
-            user_id = db.get_effective_user_id(real_user_id)
-            is_second_profile = user_id != real_user_id
-            participant = db.get_participant(user_id)
+        def load_existing():
+            with Database() as db:
+                uid = db.get_effective_user_id(real_user_id)
+                p = db.get_participant(uid)
+                if p is None:
+                    return uid, None
+                return uid, SimpleNamespace(**{key: getattr(p, key) for key in (
+                    'user_id', 'role', 'pending_role', 'receipt_status', 'receipt_file_id',
+                    'pending_tickets', 'pending_ruby_amount', 'pending_total_price', 'game_nickname'
+                )})
 
-            # Если чек ожидает проверки — показываем статус, иначе разрешаем повторную отправку.
-            if participant and participant.role == ParticipantRole.PENDING and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
-                pending_user_id = int(participant.user_id)
-                pending_role = participant.pending_role
-                receipt_status = participant.receipt_status or 'none'
-                pending_tickets = int(participant.pending_tickets or 0)
-                pending_ruby_amount = int(participant.pending_ruby_amount or 0)
-                pending_total_price = int(participant.pending_total_price or 0)
+        user_id, participant = await _run_bot_db(load_existing)
+        is_second_profile = user_id != real_user_id
 
-                if receipt_status == 'pending' and participant.receipt_file_id:
-                    role_label = 'донатера' if pending_role == ParticipantRole.DONAT else 'спонсора'
-                    amount_line = (
-                        f"🎫 Билетов: {pending_tickets} · {pending_total_price}₽"
-                        if pending_role == ParticipantRole.DONAT
-                        else f"💎 Рубинов: {pending_ruby_amount}"
-                    )
-                    await message.answer(
-                        "🧾 *Ваш чек уже на проверке.*\n\n"
-                        f"Роль: {role_label}\n{amount_line}\n\n"
-                        "Повторно отправлять чек не нужно. Администратор увидит его в «🧾 Все чеки».",
-                        parse_mode="Markdown"
-                    )
-                    return
 
-                with Database() as db:
-                    db.update_participant(pending_user_id, {
-                        'pending_role': pending_role,
-                        'pending_tickets': pending_tickets,
-                        'pending_ruby_amount': pending_ruby_amount,
-                        'pending_total_price': pending_total_price,
-                    })
-                # rejected/none: восстанавливаем обычный сценарий отправки
-                # чека с уже выбранной ролью и суммой.
-                temp_data.setdefault(pending_user_id, {})
-                temp_data[pending_user_id]['role'] = (
-                    'donat' if pending_role == ParticipantRole.DONAT else 'ruby'
+        # Если чек ожидает проверки — показываем статус, иначе разрешаем повторную отправку.
+        if participant and participant.role == ParticipantRole.PENDING and participant.pending_role in (ParticipantRole.DONAT, ParticipantRole.RUBY):
+            pending_user_id = int(participant.user_id)
+            pending_role = participant.pending_role
+            receipt_status = participant.receipt_status or 'none'
+            pending_tickets = int(participant.pending_tickets or 0)
+            pending_ruby_amount = int(participant.pending_ruby_amount or 0)
+            pending_total_price = int(participant.pending_total_price or 0)
+
+            if receipt_status == 'pending' and participant.receipt_file_id:
+                role_label = 'донатера' if pending_role == ParticipantRole.DONAT else 'спонсора'
+                amount_line = (
+                    f"🎫 Билетов: {pending_tickets} · {pending_total_price}₽"
+                    if pending_role == ParticipantRole.DONAT
+                    else f"💎 Рубинов: {pending_ruby_amount}"
                 )
-                temp_data[pending_user_id]['tickets'] = pending_tickets
-                temp_data[pending_user_id]['ruby_amount'] = pending_ruby_amount
-                temp_data[pending_user_id]['total_price'] = pending_total_price
-
-                if pending_role == ParticipantRole.DONAT:
-                    pay_info = get_active_payment_info()
-                    await message.answer(
-                        "🧾 *Отправьте чек повторно*\n\n"
-                        f"🎫 Билетов: *{pending_tickets}*\n"
-                        f"💵 Сумма: *{pending_total_price}₽*\n"
-                        f"{BANK_RECEIPT_REQUIRED}\n\n"
-                        f"💳 Способ: {sanitize_text(pay_info['method_name'])}\n"
-                        f"📝 Реквизиты: {sanitize_text(pay_info['details'])}\n\n"
-                        "Пришлите сюда фото чека.",
-                        reply_markup=Keyboards.back_only_keyboard(),
-                        parse_mode="Markdown"
-                    )
-                else:
-                    await message.answer(
-                        "🧾 *Отправьте скрин рубинов повторно*\n\n"
-                        f"💎 Спонсор: *{pending_ruby_amount} рубинов*\n\n"
-                        "Пришлите сюда фото/скрин рубинов — администратор проверит его.",
-                        reply_markup=Keyboards.back_only_keyboard(),
-                        parse_mode="Markdown"
-                    )
-                await state.update_data(primary_receipt_profile_id=user_id)
-                await state.set_state(RegistrationStates.waiting_receipt)
-                return
-
-            if participant and participant.role != ParticipantRole.PENDING:
-                role_name = get_role_name(participant.role)
-                role_emoji = get_role_emoji(participant.role)
                 await message.answer(
-                    f"✅ *Вы уже участвуете в SCM Party!*\n\n"
-                    f"📌 Ваша роль: {role_emoji} {role_name}\n"
-                    f"🎮 {sanitize_text(participant.game_nickname)}\n\n"
-                    "Для просмотра профиля используйте /profile",
+                    "🧾 *Ваш чек уже на проверке.*\n\n"
+                    f"Роль: {role_label}\n{amount_line}\n\n"
+                    "Повторно отправлять чек не нужно. Администратор увидит его в «🧾 Все чеки».",
                     parse_mode="Markdown"
                 )
                 return
 
-            # Сбор должен быть явно открыт администратором. Не блокируем только тех,
-            # у кого прямо сейчас есть чек на проверке у админа (receipt_status='pending') -
-            # им нужно доиграть уже начатую заявку. Всех остальных, включая тех, кого
-            # сбросило в ожидание при закрытии сбора, при закрытом сборе не пускаем.
-            collection_open = db.get_setting('collection_open', '0') == '1'
-            has_pending_receipt = bool(participant and participant.receipt_status == 'pending'
-                                       and isinstance(participant.receipt_file_id, str)
-                                       and participant.receipt_file_id.strip())
-            if not collection_open and not has_pending_receipt:
+            # rejected/none: восстанавливаем обычный сценарий отправки
+            # чека с уже выбранной ролью и суммой.
+            temp_data.setdefault(pending_user_id, {})
+            temp_data[pending_user_id]['role'] = (
+                'donat' if pending_role == ParticipantRole.DONAT else 'ruby'
+            )
+            temp_data[pending_user_id]['tickets'] = pending_tickets
+            temp_data[pending_user_id]['ruby_amount'] = pending_ruby_amount
+            temp_data[pending_user_id]['total_price'] = pending_total_price
+
+            if pending_role == ParticipantRole.DONAT:
+                pay_info = await _run_bot_db(get_active_payment_info)
                 await message.answer(
-                    "⏸ *Сбор участников ещё не открыт*\n\n"
-                    "Следите за анонсами - как только регистрация откроется, "
-                    "вы сможете нажать «🎟 УЧАСТВОВАТЬ» снова.",
+                    "🧾 *Отправьте чек повторно*\n\n"
+                    f"🎫 Билетов: *{pending_tickets}*\n"
+                    f"💵 Сумма: *{pending_total_price}₽*\n"
+                    f"{BANK_RECEIPT_REQUIRED}\n\n"
+                    f"💳 Способ: {sanitize_text(pay_info['method_name'])}\n"
+                    f"📝 Реквизиты: {sanitize_text(pay_info['details'])}\n\n"
+                    "Пришлите сюда фото чека.",
+                    reply_markup=Keyboards.back_only_keyboard(),
                     parse_mode="Markdown"
                 )
-                return
-
-            if is_second_profile:
-                # У второго профиля ник/тег уже заданы при его создании в "Профиле" -
-                # отдельный реестр "Ники и теги" тут не нужен (он всегда про основной
-                # Telegram-аккаунт, а не про второй профиль).
-                if not participant:
-                    await message.answer(
-                        "❌ Второй профиль не найден. Зайдите в «👤 Профиль» и создайте его заново.",
-                        parse_mode="Markdown"
-                    )
-                    return
             else:
-                registry = db.get_nickname_tag(user_id)
-                has_own_nick_tag = bool(participant and participant.game_nickname and participant.game_tag)
-
-                # БАГ, который это чинит: если админ добавил человека вручную ("Создать
-                # пользователя"/"Добавить в участники сбора") сразу с ником и тегом,
-                # у Participant они уже есть, но отдельной записи в реестре "Ники и
-                # теги" (заполняется только когда человек САМ пишет +ник в группе) для
-                # него нет. Раньше это всегда блокировало "Участвовать" ошибкой "не
-                # найден ваш ник и тег" - даже когда ник/тег на самом деле уже есть.
-                if not registry and not has_own_nick_tag:
-                    topic_link = get_topic_link(get_nickname_topic_id())
-
-                    kb = None
-                    if topic_link:
-                        kb = InlineKeyboardMarkup(
-                            inline_keyboard=[
-                                [InlineKeyboardButton(text="📝 Перейти в тему «Ники и теги»", url=topic_link)]
-                            ]
-                        )
-
-                    await message.answer(
-                        "⚠️ *Не найден ваш ник и тег*\n\n"
-                        "Сначала напишите в теме «Ники и теги» в нашей группе строку вида:\n"
-                        "`+ник ВАШНИК  тег ВАШТЕГ`\n\n"
-                        "После этого нажмите «🎟 УЧАСТВОВАТЬ» ещё раз.",
-                        reply_markup=kb,
-                        parse_mode="Markdown"
-                    )
-                    return
-
-                if not participant:
-                    participant_data = {
-                        'user_id': user_id,
-                        'name': full_name,
-                        'username': username,
-                        'game_nickname': registry.game_nickname,
-                        'game_tag': registry.game_tag,
-                        'role': ParticipantRole.PENDING,
-                        'tickets': 0,
-                        'ruby_amount': 0,
-                        'total_price': 0,
-                    }
-                    participant = db.add_participant(participant_data)
-                elif registry:
-                    # Обновляем ник/тег на случай, если пользователь поменял их в группе.
-                    # Если реестра нет (админ добавил вручную) - синхронизировать
-                    # нечего, оставляем то, что уже задано у участника.
-                    participant = db.update_participant(user_id, {
-                        'game_nickname': registry.game_nickname,
-                        'game_tag': registry.game_tag
-                    })
-
-            # One live participant query replaces four sequential database
-            # round-trips on the Telegram event loop. Keep precisely the same
-            # receipt-proof filter; unpaid drafts never reserve a place.
-            current_participants = db.get_all_participants()
-            donat_count = sum(p.role == ParticipantRole.DONAT for p in current_participants)
-            ruby_count = sum(p.role == ParticipantRole.RUBY for p in current_participants)
-            pending_proofs = [
-                p for p in current_participants
-                if p.role == ParticipantRole.PENDING
-                and p.receipt_status == "pending"
-                and isinstance(p.receipt_file_id, str)
-                and bool(p.receipt_file_id.strip())
-            ]
-            donat_pending = sum(p.pending_role == ParticipantRole.DONAT for p in pending_proofs)
-            ruby_pending = sum(p.pending_role == ParticipantRole.RUBY for p in pending_proofs)
-
-            limits = db._primary_capacity_limits()
-            max_donat = limits["donat"]
-            max_ruby = limits["ruby"]
-            if donat_count + donat_pending >= max_donat and ruby_count + ruby_pending >= max_ruby:
-                full_text = (
-                    "😢 *К сожалению, все места на SCM Party заняты!*\n\n"
-                    + f"💰 Донатеры: {donat_count}/{max_donat}"
-                    + (f" (+{donat_pending} на проверке)" if donat_pending else "")
-                    + "\n"
-                    + f"💎 Спонсоры: {ruby_count}/{max_ruby}"
-                    + (f" (+{ruby_pending} на проверке)" if ruby_pending else "")
-                    + "\n\nСледите за анонсами следующих SCM Party 🔥"
+                await message.answer(
+                    "🧾 *Отправьте скрин рубинов повторно*\n\n"
+                    f"💎 Спонсор: *{pending_ruby_amount} рубинов*\n\n"
+                    "Пришлите сюда фото/скрин рубинов — администратор проверит его.",
+                    reply_markup=Keyboards.back_only_keyboard(),
+                    parse_mode="Markdown"
                 )
-                await message.answer(full_text, parse_mode="Markdown")
-                return
+            await state.update_data(primary_receipt_profile_id=user_id)
+            await state.set_state(RegistrationStates.waiting_receipt)
+            return
 
-            party_info = get_party_info()
-            profile_note = "\n\n🔷 _Действуете от второго профиля_" if is_second_profile else ""
-            role_lines = ""
-            if party_info['max_donat'] > 0:
-                role_lines += f"💰 Донатер - от {party_info['min_tickets']} билетов\n"
-            if party_info['max_ruby'] > 0:
-                role_lines += f"💎 Спонсор - от {party_info['min_ruby']} 💎\n"
-
+        if participant and participant.role != ParticipantRole.PENDING:
+            role_name = get_role_name(participant.role)
+            role_emoji = get_role_emoji(participant.role)
             await message.answer(
-                "🎉 *Отлично! Вы готовы участвовать в SCM Party!*\n\n"
-                f"👤 {sanitize_text(participant.name)}\n"
-                f"🎮 {sanitize_text(participant.game_nickname)}\n"
-                f"🏷 {sanitize_text(participant.game_tag)}"
-                f"{profile_note}\n\n"
-                "⚠️ *Важно:* Вы можете выбрать ТОЛЬКО ОДНУ роль!\n"
-                f"{role_lines}\n"
-                "🎟 *Выберите роль в SCM Party:*",
-                reply_markup=current_role_selection_keyboard(message.from_user.id),
+                f"✅ *Вы уже участвуете в SCM Party!*\n\n"
+                f"📌 Ваша роль: {role_emoji} {role_name}\n"
+                f"🎮 {sanitize_text(participant.game_nickname)}\n\n"
+                "Для просмотра профиля используйте /profile",
                 parse_mode="Markdown"
             )
-            await state.set_state(RegistrationStates.waiting_choice)
+            return
+
+        def prepare_registration():
+            with Database() as db:
+                # Re-read live state before registration; the earlier snapshot is for display only.
+                participant = db.get_participant(user_id)
+                # Сбор должен быть явно открыт администратором. Не блокируем только тех,
+                # у кого прямо сейчас есть чек на проверке у админа (receipt_status='pending') -
+                # им нужно доиграть уже начатую заявку. Всех остальных, включая тех, кого
+                # сбросило в ожидание при закрытии сбора, при закрытом сборе не пускаем.
+                collection_open = db.get_setting('collection_open', '0') == '1'
+                has_pending_receipt = bool(participant and participant.receipt_status == 'pending'
+                                           and isinstance(participant.receipt_file_id, str)
+                                           and participant.receipt_file_id.strip())
+                if not collection_open and not has_pending_receipt:
+                    return (None, (
+                        "⏸ *Сбор участников ещё не открыт*\n\n"
+                        "Следите за анонсами - как только регистрация откроется, "
+                        "вы сможете нажать «🎟 УЧАСТВОВАТЬ» снова."), None)
+
+                if is_second_profile:
+                    # У второго профиля ник/тег уже заданы при его создании в "Профиле" -
+                    # отдельный реестр "Ники и теги" тут не нужен (он всегда про основной
+                    # Telegram-аккаунт, а не про второй профиль).
+                    if not participant:
+                        return (None, (
+                            "❌ Второй профиль не найден. Зайдите в «👤 Профиль» и создайте его заново."), None)
+                else:
+                    registry = db.get_nickname_tag(user_id)
+                    has_own_nick_tag = bool(participant and participant.game_nickname and participant.game_tag)
+
+                    # БАГ, который это чинит: если админ добавил человека вручную ("Создать
+                    # пользователя"/"Добавить в участники сбора") сразу с ником и тегом,
+                    # у Participant они уже есть, но отдельной записи в реестре "Ники и
+                    # теги" (заполняется только когда человек САМ пишет +ник в группе) для
+                    # него нет. Раньше это всегда блокировало "Участвовать" ошибкой "не
+                    # найден ваш ник и тег" - даже когда ник/тег на самом деле уже есть.
+                    if not registry and not has_own_nick_tag:
+                        topic_link = get_topic_link(get_nickname_topic_id())
+
+                        kb = None
+                        if topic_link:
+                            kb = InlineKeyboardMarkup(
+                                inline_keyboard=[
+                                    [InlineKeyboardButton(text="📝 Перейти в тему «Ники и теги»", url=topic_link)]
+                                ]
+                            )
+
+                        return (None, (
+                            "⚠️ *Не найден ваш ник и тег*\n\n"
+                            "Сначала напишите в теме «Ники и теги» в нашей группе строку вида:\n"
+                            "`+ник ВАШНИК  тег ВАШТЕГ`\n\n"
+                            "После этого нажмите «🎟 УЧАСТВОВАТЬ» ещё раз."), kb)
+
+                    if not participant:
+                        participant_data = {
+                            'user_id': user_id,
+                            'name': full_name,
+                            'username': username,
+                            'game_nickname': registry.game_nickname,
+                            'game_tag': registry.game_tag,
+                            'role': ParticipantRole.PENDING,
+                            'tickets': 0,
+                            'ruby_amount': 0,
+                            'total_price': 0,
+                        }
+                        participant = db.add_participant(participant_data)
+                    elif registry:
+                        # Обновляем ник/тег на случай, если пользователь поменял их в группе.
+                        # Если реестра нет (админ добавил вручную) - синхронизировать
+                        # нечего, оставляем то, что уже задано у участника.
+                        participant = db.update_participant(user_id, {
+                            'game_nickname': registry.game_nickname,
+                            'game_tag': registry.game_tag
+                        })
+
+                # One live participant query replaces four sequential database
+                # round-trips on the Telegram event loop. Keep precisely the same
+                # receipt-proof filter; unpaid drafts never reserve a place.
+                current_participants = db.get_all_participants()
+                donat_count = sum(p.role == ParticipantRole.DONAT for p in current_participants)
+                ruby_count = sum(p.role == ParticipantRole.RUBY for p in current_participants)
+                pending_proofs = [
+                    p for p in current_participants
+                    if p.role == ParticipantRole.PENDING
+                    and p.receipt_status == "pending"
+                    and isinstance(p.receipt_file_id, str)
+                    and bool(p.receipt_file_id.strip())
+                ]
+                donat_pending = sum(p.pending_role == ParticipantRole.DONAT for p in pending_proofs)
+                ruby_pending = sum(p.pending_role == ParticipantRole.RUBY for p in pending_proofs)
+
+                limits = db._primary_capacity_limits()
+                max_donat = limits["donat"]
+                max_ruby = limits["ruby"]
+                if donat_count + donat_pending >= max_donat and ruby_count + ruby_pending >= max_ruby:
+                    full_text = (
+                        "😢 *К сожалению, все места на SCM Party заняты!*\n\n"
+                        + f"💰 Донатеры: {donat_count}/{max_donat}"
+                        + (f" (+{donat_pending} на проверке)" if donat_pending else "")
+                        + "\n"
+                        + f"💎 Спонсоры: {ruby_count}/{max_ruby}"
+                        + (f" (+{ruby_pending} на проверке)" if ruby_pending else "")
+                        + "\n\nСледите за анонсами следующих SCM Party 🔥"
+                    )
+                    return (None, full_text, None)
+
+                return ((participant.name, participant.game_nickname, participant.game_tag), None, None)
+
+        identity, error_text, error_keyboard = await _run_bot_db(prepare_registration)
+        if identity is None:
+            await message.answer(error_text, reply_markup=error_keyboard, parse_mode="Markdown")
+            return
+        participant_name, participant_nickname, participant_tag = identity
+
+        party_info = await _run_bot_db(get_party_info)
+        profile_note = "\n\n🔷 _Действуете от второго профиля_" if is_second_profile else ""
+        role_lines = ""
+        if party_info['max_donat'] > 0:
+            role_lines += f"💰 Донатер - от {party_info['min_tickets']} билетов\n"
+        if party_info['max_ruby'] > 0:
+            role_lines += f"💎 Спонсор - от {party_info['min_ruby']} 💎\n"
+
+        await message.answer(
+            "🎉 *Отлично! Вы готовы участвовать в SCM Party!*\n\n"
+            f"👤 {sanitize_text(participant_name)}\n"
+            f"🎮 {sanitize_text(participant_nickname)}\n"
+            f"🏷 {sanitize_text(participant_tag)}"
+            f"{profile_note}\n\n"
+            "⚠️ *Важно:* Вы можете выбрать ТОЛЬКО ОДНУ роль!\n"
+            f"{role_lines}\n"
+            "🎟 *Выберите роль в SCM Party:*",
+            reply_markup=await _run_bot_db(current_role_selection_keyboard, real_user_id),
+            parse_mode="Markdown"
+        )
+        await state.set_state(RegistrationStates.waiting_choice)
 
     except Exception as e:
         logger.error(f"Ошибка в process_join: {e}")
@@ -5613,7 +5626,7 @@ async def receipt_approve(callback: CallbackQuery):
     token = parts[3]
 
     def approve_snapshot():
-        p_role = p_tickets = p_ruby_amount = p_total_price = admin_messages_raw = None
+        p_role = p_tickets = p_ruby_amount = p_total_price = admin_messages_raw = approval_id = None
         with Database() as db:
             participant, reason = db.approve_payment(user_id, expected_token=token, require_identity=True,
                                                      sanction_actor=callback.from_user.id)
@@ -5631,12 +5644,13 @@ async def receipt_approve(callback: CallbackQuery):
                 p_ruby_amount = participant.ruby_amount
                 p_total_price = participant.total_price
                 admin_messages_raw = participant.receipt_admin_messages
+                approval_id = getattr(participant, 'discipline_approval_id', None)
 
             # Payment totals were committed atomically by approve_payment().
 
         return (participant is not None, reason, outcome, finalized,
                 p_role, p_tickets, p_ruby_amount, p_total_price, admin_messages_raw,
-                getattr(participant, "discipline_approval_id", None))
+                approval_id)
     try:
         (approved, reason, outcome, finalized, p_role, p_tickets, p_ruby_amount,
          p_total_price, admin_messages_raw, approval_id) = await _run_bot_db(approve_snapshot)
@@ -5668,11 +5682,11 @@ async def receipt_approve(callback: CallbackQuery):
 
     try:
         await callback.bot.send_message(
-            resolve_chat_id(user_id),
+            await _run_bot_db(resolve_chat_id, user_id),
             "🎉 *Ваш чек подтверждён администратором!*\n\n"
             f"📌 Роль: {role_emoji} {role_name}\n"
             f"{details}\n"
-            f"📅 {get_party_date()}\n\n"
+            f"📅 {await _run_bot_db(get_party_date)}\n\n"
             "🔥 Ждём вас на SCM Party!\n"
             "📱 Для просмотра профиля используйте /profile",
             parse_mode="Markdown"
@@ -5712,7 +5726,11 @@ async def receipt_reject(callback: CallbackQuery):
                 return False, outcome, finalized, None
             return True, None, False, participant.receipt_admin_messages
 
-    rejected, outcome, finalized, admin_messages_raw = await _run_bot_db(reject_snapshot)
+    try:
+        rejected, outcome, finalized, admin_messages_raw = await _run_bot_db(reject_snapshot)
+    except PermissionError as exc:
+        await safe_callback_answer(callback, str(exc), show_alert=True)
+        return
     if not rejected:
         if finalized:
             await dismiss_processed_primary_receipt_card(callback, outcome)
@@ -5729,7 +5747,7 @@ async def receipt_reject(callback: CallbackQuery):
 
     try:
         await callback.bot.send_message(
-            resolve_chat_id(user_id),
+            await _run_bot_db(resolve_chat_id, user_id),
             "❌ *Ваш чек отклонён администратором*\n\n"
             "Возможно, чек нечитаем или сумма не совпадает.\n"
             "Попробуйте снова: нажмите «🎟 УЧАСТВОВАТЬ» и повторите оплату.",
@@ -11186,10 +11204,11 @@ async def collection_two_review_receipt(callback: CallbackQuery):
                     game_tag=getattr(reviewed_entry, "game_tag", "") or "",
                     display_name=getattr(reviewed_entry, "display_name", "") or "",
                 )
+                approval_id = getattr(reviewed_entry, "discipline_approval_id", None)
                 raw_time = db.get_collection_two_time()
                 start_time = raw_time if isinstance(raw_time, str) else ""
             return (role, tickets, diamonds, price, file_id, caption, start_time,
-                    getattr(reviewed_entry, "discipline_approval_id", None))
+                    approval_id)
         role, tickets, diamonds, price, file_id, caption, start_time, approval_id = await _run_bot_db(review_snapshot)
         user_notice = format_collection_two_receipt_user_result(
             approved=(decision == "yes"), role=role,
@@ -11202,29 +11221,33 @@ async def collection_two_review_receipt(callback: CallbackQuery):
         # and must never result in another approval or another user notice.
         if str(exc) == "Нет чека, ожидающего проверки" and user_id is not None:
             try:
-                with Database() as db:
-                    existing = db.get_collection_entry(2, user_id)
-                    current_file = getattr(existing, "receipt_file_id", None)
-                    status = getattr(existing, "receipt_status", "")
-                    same_receipt = (
-                        isinstance(current_file, str) and
-                        hmac.compare_digest(
-                            hashlib.sha256(current_file.encode("utf-8")).hexdigest()[:16],
-                            receipt_token,
+                def stale_snapshot():
+                    saved_review = role = caption = None
+                    with Database() as db:
+                        existing = db.get_collection_entry(2, user_id)
+                        current_file = getattr(existing, "receipt_file_id", None)
+                        status = getattr(existing, "receipt_status", "")
+                        same_receipt = (
+                            isinstance(current_file, str) and
+                            hmac.compare_digest(
+                                hashlib.sha256(current_file.encode("utf-8")).hexdigest()[:16],
+                                receipt_token,
+                            )
                         )
-                    )
-                    if same_receipt and status in ("approved", "rejected"):
-                        saved_review = db.get_collection_two_receipt_review(existing) if status == "approved" else None
-                        role = existing.role
-                        caption = format_collection_two_receipt_caption(
-                            user_id=user_id, role=existing.role,
-                            tickets=existing.tickets or 0,
-                            ruby_amount=existing.ruby_amount or 0,
-                            total_price=existing.total_price or 0,
-                            game_nickname=existing.game_nickname or "",
-                            game_tag=existing.game_tag or "",
-                            display_name=existing.display_name or "",
-                        )
+                        if same_receipt and status in ("approved", "rejected"):
+                            saved_review = db.get_collection_two_receipt_review(existing) if status == "approved" else None
+                            role = existing.role
+                            caption = format_collection_two_receipt_caption(
+                                user_id=user_id, role=existing.role,
+                                tickets=existing.tickets or 0,
+                                ruby_amount=existing.ruby_amount or 0,
+                                total_price=existing.total_price or 0,
+                                game_nickname=existing.game_nickname or "",
+                                game_tag=existing.game_tag or "",
+                                display_name=existing.display_name or "",
+                            )
+                    return same_receipt, status, current_file, saved_review, role, caption
+                same_receipt, status, current_file, saved_review, role, caption = await _run_bot_db(stale_snapshot)
                 if same_receipt and status in ("approved", "rejected"):
                     label = ("✅ Этот чек уже подтверждён другим администратором."
                              if status == "approved" else
@@ -11294,7 +11317,7 @@ async def collection_two_review_receipt(callback: CallbackQuery):
             )
         ]])
         await callback.bot.send_message(
-            resolve_chat_id(user_id), user_notice, reply_markup=markup, parse_mode=None,
+            await _run_bot_db(resolve_chat_id, user_id), user_notice, reply_markup=markup, parse_mode=None,
         )
     except Exception:
         logger.exception("Не удалось уведомить пользователя %s о решении по чеку №2", user_id)
@@ -15669,23 +15692,27 @@ async def collection_two_topup_review(callback: CallbackQuery):
         if len(parts) != 4 or parts[1] not in ("yes", "no") or not re.fullmatch(r"[0-9a-f]{16}", parts[3]):
             raise ValueError("Кнопка подтверждения недействительна")
         decision = parts[1]
-        with Database() as db:
-            topup = db.review_collection_two_topup(
-                int(parts[2]), approve=decision == "yes",
-                admin_id=callback.from_user.id, expected_receipt_token=parts[3], sanction_actor=callback.from_user.id)
-            entry = db.get_collection_entry(2, topup.user_id)
-            if entry is None:
-                raise ValueError("Участник сбора №2 не найден")
-            confirmed = entry.tickets if topup.role == "donat" else entry.ruby_amount
-            pending = sum(
-                item.quantity for item in db.get_collection_two_topups(
-                    status="pending_review", user_id=topup.user_id
-                ) if item.role == topup.role
-            )
-            progress = format_collection_two_quantity_summary(
-                topup.role, confirmed, pending=pending,
-                total_price=entry.total_price,
-            )
+        def review_snapshot():
+            with Database() as db:
+                topup = db.review_collection_two_topup(
+                    int(parts[2]), approve=decision == "yes",
+                    admin_id=callback.from_user.id, expected_receipt_token=parts[3], sanction_actor=callback.from_user.id)
+                entry = db.get_collection_entry(2, topup.user_id)
+                if entry is None:
+                    raise ValueError("Участник сбора №2 не найден")
+                confirmed = entry.tickets if topup.role == "donat" else entry.ruby_amount
+                pending = sum(
+                    item.quantity for item in db.get_collection_two_topups(
+                        status="pending_review", user_id=topup.user_id
+                    ) if item.role == topup.role
+                )
+                progress = format_collection_two_quantity_summary(
+                    topup.role, confirmed, pending=pending,
+                    total_price=entry.total_price,
+                )
+                return SimpleNamespace(id=topup.id, user_id=topup.user_id, role=topup.role,
+                                       quantity=topup.quantity, discipline_approval_id=getattr(topup, 'discipline_approval_id', None)), progress
+        topup, progress = await _run_bot_db(review_snapshot)
     except (ValueError, TypeError, PermissionError) as exc:
         # No second credit is possible. Disable this administrator's stale
         # keyboard and show the actual DB rejection/previous-decision reason.
@@ -15714,7 +15741,7 @@ async def collection_two_topup_review(callback: CallbackQuery):
     )
     try:
         await callback.bot.send_message(
-            resolve_chat_id(topup.user_id),
+            await _run_bot_db(resolve_chat_id, topup.user_id),
             (f"✅ Сбор №2 — докупка №{topup.id} подтверждена!\n"
              f"Добавлено: +{topup.quantity} "
              + ("билетов." if topup.role == "donat" else "алмазов.")

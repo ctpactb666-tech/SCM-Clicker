@@ -8,12 +8,20 @@ import asyncio
 import logging
 import os
 import time
-from threading import Lock
+from threading import Lock, BoundedSemaphore
 from concurrent.futures import ThreadPoolExecutor
 
 _logger = logging.getLogger(__name__)
 _WORKERS = max(1, min(32, int(os.getenv("SCM_BACKGROUND_DB_WORKERS", "4"))))
 _EXECUTOR = ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix="scm-background-db")
+_MAX_PENDING = max(_WORKERS, min(1024, int(os.getenv("SCM_BACKGROUND_DB_MAX_PENDING", str(_WORKERS * 8)))))
+_admission = BoundedSemaphore(_MAX_PENDING)
+
+
+class BackgroundDBBusy(RuntimeError):
+    """Operation was rejected before submission; no database work occurred."""
+
+
 _active_workers = 0
 _worker_lock = Lock()
 _last_slow_log = {}
@@ -50,4 +58,14 @@ async def run_background_db(operation, *args, operation_label=None):
                     name, elapsed, (worker_started-queued_at)*1000,
                     (now-worker_started)*1000, active_at_start, _WORKERS,
                 )
-    return await loop.run_in_executor(_EXECUTOR, invoke)
+    if not _admission.acquire(blocking=False):
+        raise BackgroundDBBusy("background database capacity exhausted")
+    try:
+        future = _EXECUTOR.submit(invoke)
+    except BaseException:
+        _admission.release()
+        raise
+    # Release capacity only when the underlying work actually finishes or
+    # is cancelled before execution, not when the awaiting task disconnects.
+    future.add_done_callback(lambda _: _admission.release())
+    return await asyncio.wrap_future(future, loop=loop)

@@ -266,11 +266,11 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             db = MagicMock()
             db.get_effective_user_id.side_effect = lambda uid: uid
             db.get_collection_slot.return_value = SimpleNamespace(
-                status="open", mode="auto"
+                status="open", mode="auto", settings_json="{}"
             )
             db.get_collection_entry.return_value = SimpleNamespace(
                 receipt_status="rejected", role="donat",
-                tickets=5, total_price=600,
+                tickets=5, total_price=600, ruby_amount=0, approved_at=None,
             )
             cm = MagicMock()
             cm.__enter__.return_value = db
@@ -307,10 +307,11 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             db = MagicMock()
             db.get_effective_user_id.side_effect = lambda uid: uid
             db.get_collection_slot.return_value = SimpleNamespace(
-                status="open", mode="auto"
+                status="open", mode="auto", settings_json="{}"
             )
             db.get_collection_entry.return_value = SimpleNamespace(
                 receipt_status="pending", role="donat",
+                tickets=5, total_price=600, ruby_amount=0, approved_at=None,
             )
             cm = MagicMock()
             cm.__enter__.return_value = db
@@ -338,11 +339,11 @@ class CollectionTwoNumericInputTests(unittest.TestCase):
             db = MagicMock()
             db.get_effective_user_id.side_effect = lambda uid: uid
             db.get_collection_slot.return_value = SimpleNamespace(
-                status="open", mode="manual"
+                status="open", mode="manual", settings_json="{}"
             )
             db.get_collection_entry.return_value = SimpleNamespace(
                 receipt_status="not_submitted", role="donat",
-                approved_at=None,
+                approved_at=None, tickets=5, total_price=600, ruby_amount=0,
             )
             cm = MagicMock()
             cm.__enter__.return_value = db

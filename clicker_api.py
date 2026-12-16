@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from datetime import datetime, timedelta
 from aiohttp import web
 from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Boolean, DateTime, Text, Float, UniqueConstraint, func, inspect, text, case, or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import sessionmaker, declarative_base
 # ВАЖНО: Base/engine/SessionLocal бота импортируются под ДРУГИМИ именами -
 # ниже они ПЕРЕОПРЕДЕЛЯЮТСЯ (те же имена Base/SessionLocal, но указывают
@@ -39,6 +39,9 @@ if CLICKER_DATABASE_URL.startswith('sqlite'):
         _clicker_db_parent = os.path.dirname(_clicker_db_path)
         if _clicker_db_parent:
             os.makedirs(_clicker_db_parent, exist_ok=True)
+
+elif CLICKER_DATABASE_URL.startswith('postgresql'):
+    _clicker_connect_args = {'connect_timeout': 5}
 
 engine = create_engine(
     CLICKER_DATABASE_URL, connect_args=_clicker_connect_args,
@@ -2909,7 +2912,25 @@ async def cors_middleware(request, handler):
     else:
         if not check_api_rate_limit(request):
             raise web.HTTPTooManyRequests(text="Rate limit exceeded", headers={"Retry-After": "5"})
-        resp = await handler(request)
+        from db_offload import BackgroundDBBusy
+        try:
+            resp = await handler(request)
+        except BackgroundDBBusy:
+            # Admission failed before this DB operation was submitted.
+            # Do not retry the HTTP request automatically: earlier steps may
+            # already have committed changes.
+            resp = web.json_response(
+                {"error": "database_busy"}, status=503,
+                headers={"Retry-After": "5", "Cache-Control": "no-store"},
+            )
+        except (OperationalError, SQLAlchemyTimeoutError) as exc:
+            # The outcome of a write may be unknown after a disconnect.
+            # Return a transient service error, never replay the operation.
+            log.warning("SCM_DB_REQUEST_UNAVAILABLE type=%s", type(exc).__name__)
+            resp = web.json_response(
+                {"error": "database_unavailable"}, status=503,
+                headers={"Retry-After": "5", "Cache-Control": "no-store"},
+            )
     if request.path.startswith("/api/avatar/") and resp.status == 200:
         # Public profile photos may be browser-cached briefly. 404 and 5xx
         # must not be cached, so they can recover after Telegram API errors.
@@ -2959,7 +2980,43 @@ def _configured_db_workers():
         return 16
     return max(1, min(64, configured))
 
-_DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_configured_db_workers(), thread_name_prefix='scm-clicker-db')
+from threading import BoundedSemaphore as _BoundedSemaphore
+from db_offload import BackgroundDBBusy as _BackgroundDBBusy
+
+_CLICKER_WORKERS = _configured_db_workers()
+_DB_EXECUTOR = _ThreadPoolExecutor(max_workers=_CLICKER_WORKERS, thread_name_prefix='scm-clicker-db')
+_CLICKER_ADMISSION = _BoundedSemaphore(_CLICKER_WORKERS * 8)
+_CLICKER_HTTP_ADMISSION = _BoundedSemaphore(_CLICKER_WORKERS * 8)
+
+
+async def _submit_clicker_db(operation, *args):
+    if not _CLICKER_ADMISSION.acquire(blocking=False):
+        raise _BackgroundDBBusy("clicker database capacity exhausted")
+    try:
+        future = _DB_EXECUTOR.submit(operation, *args)
+    except BaseException:
+        _CLICKER_ADMISSION.release()
+        raise
+    future.add_done_callback(lambda _: _CLICKER_ADMISSION.release())
+    pending = _asyncio.wrap_future(future)
+    try:
+        return await _asyncio.shield(pending)
+    except _asyncio.CancelledError:
+        # Keep caller-owned account/bank locks until the actual worker exits.
+        # Cancellation must not replay a possibly committed transaction.
+        future.cancel()
+        while not pending.done():
+            try:
+                await _asyncio.shield(pending)
+            except _asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if pending.done() and not pending.cancelled():
+            pending.exception()
+        raise
+
+
 # Stripe per-account locks bound to the main aiohttp event loop. Serialize
 # competing clicks, bonuses, upgrades and transfers within this worker process.
 _USER_LOCKS = [_asyncio.Lock() for _ in range(512)]
@@ -3042,15 +3099,15 @@ async def pending_tap_credits_watchdog():
         await _asyncio.sleep(30)
         try:
             loop = _asyncio.get_running_loop()
-            ids = await loop.run_in_executor(_DB_EXECUTOR, _pending_tap_user_ids)
+            ids = await _submit_clicker_db(_pending_tap_user_ids)
             from account_sanction import retry_pending
-            await loop.run_in_executor(_DB_EXECUTOR, retry_pending)
-            auto_ids=await loop.run_in_executor(_DB_EXECUTOR,_auto_tap_user_ids)
+            await _submit_clicker_db(retry_pending)
+            auto_ids=await _submit_clicker_db(_auto_tap_user_ids)
             failures = 0
             for uid in auto_ids:
                 async with _USER_LOCKS[uid % len(_USER_LOCKS)]:
                     try:
-                        await loop.run_in_executor(_DB_EXECUTOR,_settle_offline_auto_for_user,uid)
+                        await _submit_clicker_db(_settle_offline_auto_for_user,uid)
                     except _asyncio.CancelledError:
                         raise
                     except Exception:
@@ -3058,8 +3115,7 @@ async def pending_tap_credits_watchdog():
             for uid in ids:
                 async with _USER_LOCKS[uid % len(_USER_LOCKS)]:
                     try:
-                        await loop.run_in_executor(
-                            _DB_EXECUTOR, _deliver_pending_taps_for_user, uid
+                        await _submit_clicker_db(_deliver_pending_taps_for_user, uid
                         )
                     except _asyncio.CancelledError:
                         raise
@@ -3087,8 +3143,7 @@ def _offload(handler):
     корректность (правильные данные на каждый из параллельных запросов) и
     на реальное распараллеливание (20 запросов по 0.1 сек параллельно -
     0.22 сек вместо 2.0 сек при честной последовательной блокировке)."""
-    @_functools.wraps(handler)
-    async def _wrapped(req):
+    async def _admitted(req):
         # Multipart readers belong to the aiohttp request event loop.
         # Do not consume uploaded content as JSON or move its stream to another loop.
         if req.path == "/api/admin/upload":
@@ -3131,12 +3186,12 @@ def _offload(handler):
                 async with _BANK_WRITE_LOCK:
                     if uid:
                         async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
-                            return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
-                    return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+                            return await _submit_clicker_db(_run_in_own_loop)
+                    return await _submit_clicker_db(_run_in_own_loop)
             if uid and not is_bank_read:
                 async with _USER_LOCKS[int(uid) % len(_USER_LOCKS)]:
-                    return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
-            return await current_loop.run_in_executor(_DB_EXECUTOR, _run_in_own_loop)
+                    return await _submit_clicker_db(_run_in_own_loop)
+            return await _submit_clicker_db(_run_in_own_loop)
         finally:
             # The bot already records slow Telegram updates. Measure Clicker
             # separately, including worker-queue and per-user lock wait time.
@@ -3152,6 +3207,15 @@ def _offload(handler):
                     log.warning('%s path=%s duration_ms=%.0f',
                                 'SLOW_BANK_API' if req.path.startswith('/api/bank/')
                                 else 'SLOW_CLICKER_API', req.path, elapsed_ms)
+    @_functools.wraps(handler)
+    async def _wrapped(req):
+        if not _CLICKER_HTTP_ADMISSION.acquire(blocking=False):
+            raise _BackgroundDBBusy("clicker HTTP capacity exhausted")
+        try:
+            return await _admitted(req)
+        finally:
+            _CLICKER_HTTP_ADMISSION.release()
+
     return _wrapped
 
 # Публичный псевдоним - тот же самый offload нужен и для вебхука Алисы

@@ -473,9 +473,10 @@ class AdminRoundTargetTests(unittest.TestCase):
             db = MagicMock()
             db.get_effective_user_id.return_value = -uid
             db.get_collection_slot.return_value = SimpleNamespace(
-                status="open", mode="manual")
+                status="open", mode="manual", settings_json="{}")
             db.get_collection_entry.return_value = SimpleNamespace(
-                receipt_status="rejected", role="ruby", ruby_amount=200)
+                receipt_status="rejected", role="ruby", ruby_amount=200,
+                tickets=0, total_price=0, approved_at=None)
             cm = MagicMock()
             cm.__enter__.return_value = db
             cb = SimpleNamespace(

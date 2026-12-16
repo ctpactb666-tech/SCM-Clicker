@@ -5,6 +5,7 @@ import inspect
 import json
 from pathlib import Path
 import unittest
+import threading
 from unittest.mock import MagicMock, patch
 
 import clicker_api as api
@@ -41,7 +42,13 @@ class OneRatingAutomaticSyncTests(unittest.TestCase):
         self.assertEqual(len(registrations), 1)
         src=inspect.getsource(api.pending_tap_credits_watchdog)
         self.assertIn('_USER_LOCKS[uid % len(_USER_LOCKS)]',src)
-        self.assertIn('run_in_executor',src)
+        self.assertIn('_submit_clicker_db(_pending_tap_user_ids)',src)
+        self.assertIn('_submit_clicker_db(_deliver_pending_taps_for_user, uid',src)
+        self.assertIn('_submit_clicker_db(_settle_offline_auto_for_user,uid)',src)
+        self.assertNotIn('run_in_executor',src)
+        submit=inspect.getsource(api._submit_clicker_db)
+        self.assertIn('_CLICKER_ADMISSION.acquire',submit)
+        self.assertIn('_DB_EXECUTOR.submit',submit)
         self.assertIn('_deliver_pending_taps_for_user',src)
         # The same immutable outbox event key is used for every retry.
         sender=inspect.getsource(api.dispatch_pending_tap_credits)
@@ -63,6 +70,40 @@ class OneRatingAutomaticSyncTests(unittest.TestCase):
         self.assertIn("earned_by_taps_and_auto",src)
         self.assertIn("earned.desc()",src)
         self.assertEqual(api.LEADERBOARD_CACHE_SECONDS,300)
+
+
+class DatabaseAdmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelled_running_worker_retains_lane(self):
+        started = threading.Event()
+        release = threading.Event()
+        lane = asyncio.Lock()
+        def operation():
+            started.set()
+            release.wait(5)
+        async def request():
+            async with lane:
+                await api._submit_clicker_db(operation)
+        task = asyncio.create_task(request())
+        try:
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            task.cancel()
+            await asyncio.sleep(0)
+            self.assertTrue(lane.locked())
+            self.assertFalse(task.done())
+        finally:
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+        self.assertFalse(lane.locked())
+
+    async def test_full_queue_rejects_without_submitting(self):
+        gate = threading.BoundedSemaphore(1)
+        gate.acquire()
+        with patch.object(api, '_CLICKER_ADMISSION', gate), patch.object(api, '_DB_EXECUTOR') as executor:
+            with self.assertRaises(api._BackgroundDBBusy):
+                await api._submit_clicker_db(lambda: None)
+            executor.submit.assert_not_called()
+        gate.release()
 
 
 if __name__=='__main__':
