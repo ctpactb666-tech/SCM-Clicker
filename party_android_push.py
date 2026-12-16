@@ -83,7 +83,7 @@ def security_events(conn, uid, session_hash, now):
                  expires=r.expires_at,read=False) for r in rows]
 
 
-def claim(engine, installation, now=None, actor=None, live=None):
+def claim(engine, installation, now=None, actor=None, live=None, enabled_providers=None):
     from party_android_chat import DEVICE, PUSH_LOG, ChatError, actor_by_hash
     from party_android_notifications import handle, live_events
     now=time.time() if now is None else now
@@ -91,9 +91,6 @@ def claim(engine, installation, now=None, actor=None, live=None):
     with locked(engine) as conn:
         d=conn.execute(select(DEVICE).where(DEVICE.c.installation==installation)).mappings().first()
         if not d: return None
-        if d['push_token'].startswith('hms:'):
-            if not hms_configured(): return None
-        elif not fcm_configured(): return None
         try:
             uid, role, _=actor(conn,d['session_hash'])
             if uid!=d['uid']: raise ChatError('access_denied',403)
@@ -101,6 +98,8 @@ def claim(engine, installation, now=None, actor=None, live=None):
             conn.execute(delete(DEVICE).where(DEVICE.c.installation==installation))
             conn.execute(delete(PUSH_LOG).where(PUSH_LOG.c.installation==installation))
             return None
+        provider='hms' if d['push_token'].startswith('hms:') else 'fcm'
+        if enabled_providers is not None and provider not in enabled_providers: return None
         feed=handle(conn,uid,role in ('admin','superadmin'),now,'notifications',{},live=live_events if actor is actor_by_hash else live)
         events=list(feed['notifications'])
         if actor is actor_by_hash:
@@ -260,7 +259,8 @@ def install_worker(app, engine):
                     ids=await run_background_db(device_batch,engine,cursor)
                     cursor=ids[-1] if len(ids)==BATCH else ''
                     for installation in ids:
-                        job=await run_background_db(claim,engine,installation)
+                        providers={name for name,ready in (('fcm',fcm_configured()),('hms',hms_configured())) if ready}
+                        job=await run_background_db(claim,engine,installation,None,None,None,providers)
                         if job:
                             provider=hms if job['token'].startswith('hms:') else fcm
                             result=await provider.send(http,job)
