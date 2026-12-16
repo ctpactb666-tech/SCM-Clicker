@@ -71,7 +71,8 @@ VOICE = Table('party_chat_voice', ROOM.metadata,
     Column('message', Integer, ForeignKey(MSG.c.id, ondelete='CASCADE'), primary_key=True),
     Column('audio', LargeBinary, nullable=False),
     Column('duration_ms', Integer, nullable=False))
-VOICE_MAX_BYTES = 800_000
+VOICE_MAX_BYTES = 720_000
+VOICE_STORAGE_LIMIT = 256 * 1024 * 1024
 SCM_CHAT_LIMIT = 100_000
 DELETE_WINDOW = 2 * 86400
 EDIT_WINDOW = 5 * 60
@@ -428,7 +429,8 @@ class Chat:
                             identity=registered_identity(session,target)
                         if identity: name=identity[0][:100]
                         target_role=live_roles()(target)
-                    return {'uid':target,'nickname':name,'role':target_role,**profile_meta(p)}
+                    return {'uid':target,'nickname':name,'role':target_role,**profile_meta(p),
+                            'gender':conn.scalar(select(GENDER.c.gender).where(GENDER.c.uid==target))}
                 return {'avatar':p['avatar'] if p else None,'avatar_version':p['avatar_version'] if p else None,'mime':'image/jpeg'}
             if action == 'mark_read':
                 mid=number(data.get('id'))
@@ -544,6 +546,9 @@ class Chat:
                     except (ValueError,binascii.Error): raise ChatError('invalid_voice')
                     if not 16<=len(audio)<=VOICE_MAX_BYTES or audio[4:8]!=b'ftyp':
                         raise ChatError('invalid_voice')
+                    from party_android_voice import validate_voice
+                    try: duration=validate_voice(audio,duration)
+                    except ValueError: raise ChatError('invalid_voice')
                     body='Голосовое сообщение'
                 else:
                     body = string(data.get('body'),2000)
@@ -558,6 +563,9 @@ class Chat:
                     if saved:
                         if saved['fingerprint']!=fingerprint: raise ChatError('key_conflict',409)
                         return {'id':saved['message_id'],'duplicate':True,'cleared':not bool(conn.scalar(select(MSG.c.id).where(MSG.c.id==saved['message_id'],MSG.c.deleted.is_(False))))}
+                if audio is not None:
+                    used=conn.scalar(select(func.coalesce(func.sum(func.length(VOICE.c.audio)),0))) or 0
+                    if used+len(audio)>VOICE_STORAGE_LIMIT: raise ChatError('voice_storage_full',507)
                 if conn.scalar(select(func.count()).select_from(MSG).where(MSG.c.uid==uid,MSG.c.created>now-10)) >= 8:
                     raise ChatError('rate_limited',429)
                 reply = data.get('reply_to')
@@ -695,7 +703,7 @@ def install_routes(app):
         if not enabled(): return response({'error':'unavailable'},503)
         action = request.match_info['action']
         if action not in actions: return response({'error':'unknown_action'},404)
-        max_size = 1100000 if action=='voice_send' else 360000 if action in ('avatar_set','room_avatar_set') else 16384
+        max_size = 1000000 if action=='voice_send' else 360000 if action in ('avatar_set','room_avatar_set') else 16384
         if request.content_length is None or request.content_length>max_size:
             return response({'error':'invalid_request'},400)
         auth = request.headers.get('Authorization','')
