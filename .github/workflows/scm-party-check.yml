@@ -380,22 +380,15 @@ jobs:
 
   combined-backup-postgresql:
     name: PostgreSQL + Clicker ZIP backup/restore integration
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: backup_test
-          POSTGRES_PASSWORD: backup_test_only
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U backup_test -d postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 6
+    runs-on: ubuntu-24.04
     steps:
+      - name: Start native PostgreSQL 16
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          sudo pg_ctlcluster 16 main start || sudo pg_ctlcluster 16 main status
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE backup_test WITH LOGIN SUPERUSER PASSWORD 'backup_test_only';"
+          pg_isready -h localhost -p 5432
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
