@@ -469,11 +469,13 @@ class Chat:
                     for mid, emoji, count in conn.execute(select(REACT.c.message,REACT.c.emoji,func.count()).where(REACT.c.message.in_([m['id'] for m in rows])).group_by(REACT.c.message,REACT.c.emoji)):
                         counts.setdefault(mid,{})[emoji] = count
                 profiles={p['uid']:p for p in conn.execute(select(PROFILE.c.uid,PROFILE.c.avatar_version,PROFILE.c.last_seen).where(PROFILE.c.uid.in_({m['uid'] for m in rows}))).mappings()} if rows else {}
+                genders=dict(conn.execute(select(GENDER.c.uid,GENDER.c.gender).where(GENDER.c.uid.in_({m['uid'] for m in rows}))).all()) if rows else {}
                 roles=live_roles() if rows else None
                 for m in rows:
                     m['current_role']=roles(m['uid']) if roles else m['role']
                     m['reactions'] = counts.get(m['id'],{})
                     m.update(profile_meta(profiles.get(m['uid'])))
+                    m['gender']=genders.get(m['uid'])
                 return rows
             if action == 'chat_delta':
                 if rid!='scm': raise ChatError('invalid_request')
