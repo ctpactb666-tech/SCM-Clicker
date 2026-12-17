@@ -428,17 +428,48 @@ class UpdateLoggingMiddleware(BaseMiddleware):
 
 
 async def event_loop_lag_watchdog(interval: float = 1.0, warn_ms: int = 400):
-    """Warn when a synchronous DB or CPU task freezes Telegram responsiveness.
+    """Measure scheduling lag and capture a stack during a prolonged stall."""
+    import threading
+    import sys
+    import traceback
 
-    This only measures event-loop scheduling; it changes no registrations,
-    balances, acknowledgements or timers.
-    """
-    while True:
-        started = time.monotonic()
-        await asyncio.sleep(interval)
-        stalled_ms = max(0.0, (time.monotonic() - started - interval) * 1000)
-        if stalled_ms >= warn_ms:
-            logger.warning("SCM_EVENT_LOOP_STALL lag_ms=%.0f", stalled_ms)
+    if interval <= 0:
+        raise ValueError("interval must be positive")
+    loop_thread = threading.get_ident()
+    stop = threading.Event()
+    heartbeat = time.monotonic()
+    threshold = max(5.0, interval * 3)
+    def inspect_stall():
+        last_report = 0.0
+        while not stop.wait(1.0):
+            now = time.monotonic()
+            age = now - heartbeat
+            if age < threshold or now - last_report < 60:
+                continue
+            frame = sys._current_frames().get(loop_thread)
+            if frame is not None:
+                # No locals or source text: avoid leaking credentials or user data.
+                stack = " > ".join(
+                    f"{os.path.basename(item.filename)}:{item.lineno}:{item.name}"
+                    for item in traceback.extract_stack(frame, limit=20)
+                )
+                logger.warning("SCM_EVENT_LOOP_BLOCKED heartbeat_age_ms=%.0f stack=%s",
+                               age * 1000, stack)
+                last_report = now
+
+    monitor = threading.Thread(target=inspect_stall, name="scm-loop-watchdog", daemon=True)
+    monitor.start()
+    try:
+        while True:
+            started = time.monotonic()
+            heartbeat = started
+            await asyncio.sleep(interval)
+            heartbeat = time.monotonic()
+            stalled_ms = max(0.0, (heartbeat - started - interval) * 1000)
+            if stalled_ms >= warn_ms:
+                logger.warning("SCM_EVENT_LOOP_STALL lag_ms=%.0f", stalled_ms)
+    finally:
+        stop.set()
 
 
 async def wait_for_database():
