@@ -10491,10 +10491,10 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
             logger.exception("Не удалось отправить чек сбора №2 администратору %s", admin_id)
             return False, None
 
-    recipients = sorted({
+    recipients = await _run_bot_db(lambda: sorted({
         int(value) for value in get_all_admin_ids()
         if int(value) > 0 and is_admin(int(value))
-    })
+    }))
     if not recipients:
         logger.error("Для проверки чеков сбора №2 не назначены администраторы")
         return 0
@@ -10502,8 +10502,8 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
     locations = [location for ok, location in deliveries if ok and location]
     if locations:
         try:
-            receipt_state = remember_collection_two_receipt_copies(
-                user_id, file_id, locations)
+            receipt_state = await _run_bot_db(
+                remember_collection_two_receipt_copies, user_id, file_id, locations)
             if receipt_state in ("approved", "rejected", "stale"):
                 await finish_collection_two_receipt_copies(
                     bot, user_id=user_id, file_id=file_id, caption=caption,
@@ -10566,7 +10566,7 @@ async def collection_two_receipt_save(message: Message, state: FSMContext):
     # prevent the actual receipt-status notification from being sent.
     try:
         user_keyboard = await main_keyboard_for(
-            message.from_user.id, is_admin(message.from_user.id))
+            message.from_user.id, await _run_bot_db(is_admin, message.from_user.id))
     except Exception:
         logger.warning(
             "Не удалось восстановить главное меню после чека №2 для %s",
@@ -15547,8 +15547,8 @@ async def deliver_collection_two_topup_receipt(bot, topup, entry) -> int:
     caption = format_collection_two_topup_caption(topup, entry)
     token = Database.collection_two_topup_token(topup)
     keyboard = collection_two_topup_review_keyboard(topup)
-    recipients = sorted(set(int(uid) for uid in get_all_admin_ids()
-                            if int(uid) > 0 and is_admin(int(uid))))
+    recipients = await _run_bot_db(lambda: sorted(set(int(uid) for uid in get_all_admin_ids()
+                            if int(uid) > 0 and is_admin(int(uid)))))
     async def deliver(uid):
         try:
             async def _send():
@@ -15556,7 +15556,7 @@ async def deliver_collection_two_topup_receipt(bot, topup, entry) -> int:
                                             caption=caption, reply_markup=keyboard, parse_mode=None)
             try:
                 sent = await asyncio.wait_for(_send(), timeout=12)
-            except Exception:
+            except TelegramBadRequest:
                 sent = await asyncio.wait_for(bot.send_document(
                     uid, topup.receipt_file_id, caption=caption,
                     reply_markup=keyboard, parse_mode=None), timeout=12)
@@ -15569,7 +15569,7 @@ async def deliver_collection_two_topup_receipt(bot, topup, entry) -> int:
                  if success and pair and type(pair[1]) is int and pair[1] > 0]
     if locations:
         try:
-            state = remember_collection_two_topup_copies(topup.id, token, locations)
+            state = await _run_bot_db(remember_collection_two_topup_copies, topup.id, token, locations)
             if state in ("approved", "rejected", "stale"):
                 await finish_collection_two_topup_copies(
                     bot, topup_id=topup.id, token=token,
@@ -15594,28 +15594,31 @@ async def collection_two_topup_receipt_save(message: Message, state: FSMContext)
         return
     topup_id = (await state.get_data()).get("topup_two_id")
     try:
-        with Database() as db:
-            pending_topup = db.get_collection_two_topup(topup_id)
-            if (pending_topup is None
-                    or resolve_chat_id(pending_topup.user_id) != message.from_user.id):
-                raise ValueError("Докупка принадлежит другому Telegram-аккаунту")
-            profile_id = pending_topup.user_id
-            topup = db.submit_collection_two_topup_receipt(
-                topup_id, profile_id, file_id
-            )
-            entry = db.get_collection_entry(2, profile_id)
-            if entry is None:
-                raise ValueError("Участник сбора №2 не найден")
-            confirmed = entry.tickets if topup.role == "donat" else entry.ruby_amount
-            pending = sum(
-                item.quantity for item in db.get_collection_two_topups(
-                    status="pending_review", user_id=profile_id
-                ) if item.role == topup.role
-            )
-            progress = format_collection_two_quantity_summary(
-                topup.role, confirmed, pending=pending,
-                total_price=entry.total_price,
-            )
+        def submit_topup_snapshot():
+            with Database() as db:
+                pending_topup = db.get_collection_two_topup(topup_id)
+                if (pending_topup is None
+                        or resolve_chat_id(pending_topup.user_id) != message.from_user.id):
+                    raise ValueError("Докупка принадлежит другому Telegram-аккаунту")
+                profile_id = pending_topup.user_id
+                topup = db.submit_collection_two_topup_receipt(
+                    topup_id, profile_id, file_id
+                )
+                entry = db.get_collection_entry(2, profile_id)
+                if entry is None:
+                    raise ValueError("Участник сбора №2 не найден")
+                confirmed = entry.tickets if topup.role == "donat" else entry.ruby_amount
+                pending = sum(
+                    item.quantity for item in db.get_collection_two_topups(
+                        status="pending_review", user_id=profile_id
+                    ) if item.role == topup.role
+                )
+                progress = format_collection_two_quantity_summary(
+                    topup.role, confirmed, pending=pending,
+                    total_price=entry.total_price,
+                )
+            return topup, entry, progress
+        topup, entry, progress = await _run_bot_db(submit_topup_snapshot)
         await state.clear()
     except (TypeError, ValueError) as exc:
         await state.clear()
