@@ -11,7 +11,7 @@ from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, ErrorEvent, FSInputFile
 from aiogram.enums import ChatMemberStatus
-from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest
+from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramNetworkError, TelegramServerError
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from typing import Dict, Optional, List
 from types import SimpleNamespace
@@ -5516,6 +5516,16 @@ async def process_receipt(message: Message, state: FSMContext):
                     return admin_id, sent.message_id, None
                 except Exception as retry_error:
                     return admin_id, None, retry_error
+            except (TelegramNetworkError, TelegramServerError, asyncio.TimeoutError) as e:
+                # Telegram may have accepted the first send before the timeout.
+                # A second card is safe for payment because both carry the same
+                # receipt token, but may be visible twice in the admin chat.
+                await asyncio.sleep(1)
+                try:
+                    sent = await _do_send()
+                    return admin_id, sent.message_id, None
+                except Exception as retry_error:
+                    return admin_id, None, retry_error
             except Exception as e:
                 return admin_id, None, e
 
@@ -10475,21 +10485,28 @@ async def deliver_collection_two_receipt_to_admins(bot, *, user_id: int,
     markup = collection_two_receipt_review_keyboard(user_id, file_id)
 
     async def deliver(admin_id: int):
-        try:
-            if is_document:
+        sender = bot.send_document if is_document else bot.send_photo
+        for attempt in range(2):
+            try:
                 sent = await asyncio.wait_for(
-                    bot.send_document(admin_id, file_id, caption=caption,
-                                      reply_markup=markup, parse_mode=None), timeout=12,
+                    sender(admin_id, file_id, caption=caption,
+                           reply_markup=markup, parse_mode=None), timeout=12,
                 )
-            else:
-                sent = await asyncio.wait_for(
-                    bot.send_photo(admin_id, file_id, caption=caption,
-                                   reply_markup=markup, parse_mode=None), timeout=12,
-                )
-            return True, (admin_id, getattr(sent, "message_id", None))
-        except Exception:
-            logger.exception("Не удалось отправить чек сбора №2 администратору %s", admin_id)
+                return True, (admin_id, getattr(sent, "message_id", None))
+            except (TelegramNetworkError, TelegramServerError, asyncio.TimeoutError):
+                if attempt == 0:
+                    await asyncio.sleep(1)
+                    continue
+                logger.exception("Не удалось отправить чек сбора №2 администратору %s", admin_id)
+            except TelegramRetryAfter as exc:
+                if attempt == 0 and 0 <= exc.retry_after <= 5:
+                    await asyncio.sleep(exc.retry_after + .3)
+                    continue
+                logger.warning("Flood control при доставке чека №2 администратору %s", admin_id)
+            except Exception:
+                logger.exception("Не удалось отправить чек сбора №2 администратору %s", admin_id)
             return False, None
+        return False, None
 
     recipients = await _run_bot_db(lambda: sorted({
         int(value) for value in get_all_admin_ids()
