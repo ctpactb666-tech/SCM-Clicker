@@ -5349,8 +5349,10 @@ async def process_receipt(message: Message, state: FSMContext):
         # ПОСЛЕ закрытия - раньше это всё равно принималось и уходило
         # админу на проверку, хотя сбор уже неактуален. Проверяем прямо
         # тут, в момент отправки скрина, а не только на более ранних шагах.
-        with Database() as _db_check:
-            collection_still_open = _db_check.get_setting('collection_open', '0') == '1'
+        def check_collection_open():
+            with Database() as db:
+                return db.get_setting('collection_open', '0') == '1'
+        collection_still_open = await _run_bot_db(check_collection_open)
         if not collection_still_open:
             await message.answer(
                 "❌ Сбор уже закрыт - эта заявка больше не актуальна. "
@@ -5360,15 +5362,19 @@ async def process_receipt(message: Message, state: FSMContext):
             return
 
         receipt_state = await state.get_data()
-        with Database() as db:
-            user_id = receipt_state.get('primary_receipt_profile_id')
-            if user_id is None:
-                user_id = db.get_effective_user_id(real_user_id)
-            if type(user_id) is not int or abs(user_id) != real_user_id:
-                await message.answer("❌ Профиль заявки изменился. Начните участие заново.")
-                await state.clear()
-                return
-            participant = db.get_participant(user_id)
+        def load_receipt_profile():
+            with Database() as db:
+                profile_id = receipt_state.get('primary_receipt_profile_id')
+                if profile_id is None:
+                    profile_id = db.get_effective_user_id(real_user_id)
+                if type(profile_id) is not int or abs(profile_id) != real_user_id:
+                    return None, None
+                return profile_id, db.get_participant(profile_id)
+        user_id, participant = await _run_bot_db(load_receipt_profile)
+        if user_id is None:
+            await message.answer("❌ Профиль заявки изменился. Начните участие заново.")
+            await state.clear()
+            return
         def validate_primary_receipt_identity():
             from account_access import require_collection_identity
             with Database() as db:
@@ -5407,39 +5413,20 @@ async def process_receipt(message: Message, state: FSMContext):
         # участника лимит мест не расходует, он их не проверяет).
         is_new_role_claim = (participant is None) or (participant.role != role)
         if is_new_role_claim:
-            with Database() as db:
-                collection_open = db.get_setting('collection_open', '0') == '1'
-                if not collection_open:
-                    await message.answer(
-                        "⏸ *Сбор участников уже закрыт*\n\n"
-                        "Пока вы заполняли форму, администратор закрыл сбор - "
-                        "следите за анонсами следующих SCM Party.",
-                        parse_mode="Markdown"
-                    )
-                    await state.clear()
-                    return
-                if role == ParticipantRole.DONAT:
-                    count = len(db.get_participants_by_role(ParticipantRole.DONAT))
-                    if count >= get_max_donat():
-                        await message.answer(
-                            "😢 *Места для донатеров уже заняты!*\n\n"
-                            "Пока вы заполняли форму, свободные места закончились - "
-                            "попробуйте роль спонсора или следите за следующими сборами.",
-                            parse_mode="Markdown"
-                        )
-                        await state.clear()
-                        return
-                elif role == ParticipantRole.RUBY:
-                    count = len(db.get_participants_by_role(ParticipantRole.RUBY))
-                    if count >= get_max_ruby():
-                        await message.answer(
-                            "😢 *Места для спонсоров уже заняты!*\n\n"
-                            "Пока вы заполняли форму, свободные места закончились - "
-                            "попробуйте роль донатера или следите за следующими сборами.",
-                            parse_mode="Markdown"
-                        )
-                        await state.clear()
-                        return
+            def check_receipt_capacity():
+                with Database() as db:
+                    if db.get_setting('collection_open', '0') != '1':
+                        return "⏸ Сбор участников уже закрыт"
+                    if role == ParticipantRole.DONAT and len(db.get_participants_by_role(role)) >= get_max_donat():
+                        return "😢 Места для донатеров уже заняты!"
+                    if role == ParticipantRole.RUBY and len(db.get_participants_by_role(role)) >= get_max_ruby():
+                        return "😢 Места для спонсоров уже заняты!"
+                    return None
+            capacity_error = await _run_bot_db(check_receipt_capacity)
+            if capacity_error:
+                await message.answer(capacity_error)
+                await state.clear()
+                return
 
         if message.document:
             mime = (message.document.mime_type or "").lower()
@@ -5454,10 +5441,12 @@ async def process_receipt(message: Message, state: FSMContext):
         file_id = message.photo[-1].file_id if message.photo else message.document.file_id
 
         try:
-            with Database() as db:
-                participant = db.set_pending_payment(
-                    user_id, role, tickets, ruby_amount, total_price, file_id, require_deadline=True,
-                )
+            def save_receipt():
+                with Database() as db:
+                    return db.set_pending_payment(
+                        user_id, role, tickets, ruby_amount, total_price, file_id, require_deadline=True,
+                    )
+            participant = await _run_bot_db(save_receipt)
         except ValueError as exc:
             await message.answer(f"❌ {exc}. Чек не принят в сбор №1.", parse_mode=None)
             await state.clear()
@@ -5477,8 +5466,10 @@ async def process_receipt(message: Message, state: FSMContext):
             caption += f"💰 Дилер: {tickets} билетов, {total_price}₽\n\n{BANK_RECEIPT_REVIEW}\n"
         else:
             caption += f"💎 Спонсор: {ruby_amount} алмазов\n"
-        with Database() as db:
-            origin = db.recent_transfer_origin(1, user_id)
+        def receipt_origin():
+            with Database() as db:
+                return db.recent_transfer_origin(1, user_id)
+        origin = await _run_bot_db(receipt_origin)
         if origin == 2:
             caption += "\n🔄 ПЕРЕНОС: участник перешёл из сбора №2 в сбор №1.\n"
             caption += "🧾 НОВЫЙ чек целевого сбора, прежний сохранён в архиве.\n"
@@ -5518,6 +5509,8 @@ async def process_receipt(message: Message, state: FSMContext):
                 # «чек не дошёл». Один раз ждём указанное Telegram время и
                 # повторяем отправку именно этому админу.
                 try:
+                    if float(e.retry_after) > 5:
+                        return admin_id, None, e
                     await asyncio.sleep(float(e.retry_after) + 0.3)
                     sent = await _do_send()
                     return admin_id, sent.message_id, None
@@ -5530,8 +5523,8 @@ async def process_receipt(message: Message, state: FSMContext):
         # 10 секунд таймаута, пользователь мог ждать до 30 секунд и считать,
         # что бот завис. Теперь отправляем всем параллельно; общая задержка
         # ограничена одной попыткой (~10 сек), а не суммой таймаутов.
-        receipt_token = primary_receipt_token(user_id)
-        admin_ids = [int(x) for x in get_all_admin_ids()]
+        receipt_token = await _run_bot_db(primary_receipt_token, user_id)
+        admin_ids = await _run_bot_db(lambda: [int(x) for x in get_all_admin_ids()])
         results = await asyncio.gather(
             *[_send_receipt_to_admin(admin_id) for admin_id in admin_ids]
         ) if admin_ids else []
@@ -5542,9 +5535,11 @@ async def process_receipt(message: Message, state: FSMContext):
             elif error is not None:
                 logger.warning(f"Не удалось отправить чек админу {admin_id}: {error}")
 
-        with Database() as db:
-            saved_receipt_state = db.append_primary_receipt_admin_messages(
-                user_id, receipt_token, admin_messages)
+        def save_admin_copies():
+            with Database() as db:
+                return db.append_primary_receipt_admin_messages(
+                    user_id, receipt_token, admin_messages)
+        saved_receipt_state = await _run_bot_db(save_admin_copies)
 
         # A fast admin may finish the check during Telegram delivery.
         # In that case invalidate every late-delivered card immediately.
@@ -5555,7 +5550,7 @@ async def process_receipt(message: Message, state: FSMContext):
             await update_all_admin_receipt_copies(
                 message.bot, json.dumps(admin_messages), caption, "\n\n" + suffix)
 
-        is_admin_user = is_admin(real_user_id)
+        is_admin_user = await _run_bot_db(is_admin, real_user_id)
 
         if admin_messages and saved_receipt_state == "pending":
             await message.answer(
