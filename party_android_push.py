@@ -195,13 +195,15 @@ class FCM:
             project=os.environ['SCM_PARTY_FCM_PROJECT']
             async with http.post(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send',
                 headers={'Authorization':'Bearer '+token},json=payload(job),allow_redirects=False) as r:
+                LOG.info('SCM_FCM_SEND http_status=%s', r.status)
                 if 200<=r.status<300: return 'sent'
                 if r.status==404:
                     data=await r.json(content_type=None)
                     if any(d.get('errorCode')=='UNREGISTERED' for d in data.get('error',{}).get('details',[]) if isinstance(d,dict)): return 'unregistered'
                 if r.status in (401,403,429,500,502,503,504): return 'retry'
                 return 'failed'
-        except Exception:
+        except Exception as exc:
+            LOG.warning('SCM_FCM_ERROR type=%s', type(exc).__name__)
             # Do not log tokens, credential file paths, private messages, or response bodies.
             LOG.warning('SCM Party FCM request failed')
             return 'retry'
@@ -287,6 +289,11 @@ def install_worker(app, engine):
                 except asyncio.TimeoutError:
                     pass
     async def start(app):
+        LOG.info('SCM_PUSH_START android_enabled=%s fcm_enabled=%s fcm_project_valid=%s fcm_credentials_present=%s fcm_configured=%s hms_configured=%s',
+                 enabled(), os.getenv('SCM_PARTY_FCM_ENABLED') == '1',
+                 bool(re.fullmatch(r'[a-z][a-z0-9-]{4,62}', os.getenv('SCM_PARTY_FCM_PROJECT',''))),
+                 bool(os.getenv('SCM_PARTY_FCM_CREDENTIALS_JSON') or os.getenv('GOOGLE_APPLICATION_CREDENTIALS')),
+                 fcm_configured(), hms_configured())
         if enabled() and configured(): tasks.append(asyncio.create_task(worker()))
     async def stop(app):
         for t in tasks: t.cancel()
