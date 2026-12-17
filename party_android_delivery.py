@@ -75,8 +75,15 @@ def handle(conn, uid, role, token, now, action, data):
         raise ChatError('device_conflict',409)
     other = conn.execute(select(DEVICE.c.installation,DEVICE.c.uid).where(DEVICE.c.push_hash==digest(push))).first()
     if other and other.installation!=installation:
-        LOG.info('SCM_PUSH_REGISTER rejected reason=token_conflict')
-        raise ChatError('device_conflict',409)
+        if other.uid != uid:
+            LOG.info('SCM_PUSH_REGISTER rejected reason=token_conflict')
+            raise ChatError('device_conflict',409)
+        # An authenticated account presenting its existing push token may
+        # replace its own installation binding. This is not device login
+        # or trusted-device enrollment; no authentication state is changed.
+        conn.execute(delete(DEVICE).where(DEVICE.c.installation==other.installation,
+            DEVICE.c.uid==uid, DEVICE.c.push_hash==digest(push)))
+        LOG.info('SCM_PUSH_REGISTER rebound reason=same_account_token')
     # Remove inactive session registrations for this account, retaining the current installation during token refresh.
     conn.execute(delete(DEVICE).where(DEVICE.c.uid==uid, DEVICE.c.installation!=installation,
         ~DEVICE.c.session_hash.in_(select(SESSIONS.c.token_hash).where(SESSIONS.c.expires>now))))
