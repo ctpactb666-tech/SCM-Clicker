@@ -4,11 +4,14 @@ No push is sent until a provider and Android client are configured.
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from sqlalchemy import (Table, Column, String, BigInteger, Float, Boolean, Text,
                         Integer, select, insert, delete, func, and_, or_)
 from party_android_store import digest, SESSIONS
 from party_android_profiles import upsert
+
+LOG = logging.getLogger(__name__)
 
 MAX_DEVICES = 10
 POLL_SECONDS = 15
@@ -46,8 +49,10 @@ def install(md):
 
 def handle(conn, uid, role, token, now, action, data):
     from party_android_chat import DEVICE, RELEASE, ChatError, number
+    if action == 'device_register': LOG.info('SCM_PUSH_REGISTER received')
     installation = data.get('installation')
     if not isinstance(installation,str) or not re.fullmatch(r'[a-f0-9]{32,64}',installation):
+        LOG.info('SCM_PUSH_REGISTER rejected reason=invalid_installation')
         raise ChatError('invalid_installation')
     existing = conn.execute(select(DEVICE).where(DEVICE.c.installation==installation)).mappings().first()
     if action == 'device_unregister':
@@ -55,24 +60,34 @@ def handle(conn, uid, role, token, now, action, data):
         conn.execute(delete(DEVICE).where(DEVICE.c.installation==installation,DEVICE.c.uid==uid))
         return {'ok':True}
     provider = data.get('push_provider', 'fcm')
-    if provider not in ('fcm', 'hms'): raise ChatError('invalid_push_provider')
+    if provider not in ('fcm', 'hms'):
+        LOG.info('SCM_PUSH_REGISTER rejected reason=invalid_push_provider')
+        raise ChatError('invalid_push_provider')
     push = data.get('push_token'); code = number(data.get('version_code'), 1, 2147483647)
-    if not isinstance(push,str) or not re.fullmatch(r'[A-Za-z0-9_:\-.]{16,4096}',push): raise ChatError('invalid_push_token')
+    if not isinstance(push,str) or not re.fullmatch(r'[A-Za-z0-9_:\-.]{16,4096}',push):
+        LOG.info('SCM_PUSH_REGISTER rejected reason=invalid_push_token')
+        raise ChatError('invalid_push_token')
     # Prefix HMS tokens internally; legacy FCM rows remain unchanged.
     if provider == 'hms': push = 'hms:' + push
     elif push.startswith('hms:'): raise ChatError('invalid_push_token')
-    if existing and existing['uid'] != uid: raise ChatError('device_conflict',409)
+    if existing and existing['uid'] != uid:
+        LOG.info('SCM_PUSH_REGISTER rejected reason=installation_conflict')
+        raise ChatError('device_conflict',409)
     other = conn.execute(select(DEVICE.c.installation,DEVICE.c.uid).where(DEVICE.c.push_hash==digest(push))).first()
-    if other and other.installation!=installation: raise ChatError('device_conflict',409)
+    if other and other.installation!=installation:
+        LOG.info('SCM_PUSH_REGISTER rejected reason=token_conflict')
+        raise ChatError('device_conflict',409)
     # Remove inactive session registrations for this account, retaining the current installation during token refresh.
     conn.execute(delete(DEVICE).where(DEVICE.c.uid==uid, DEVICE.c.installation!=installation,
         ~DEVICE.c.session_hash.in_(select(SESSIONS.c.token_hash).where(SESSIONS.c.expires>now))))
     if not existing and conn.scalar(select(func.count()).select_from(DEVICE).where(DEVICE.c.uid==uid))>=MAX_DEVICES:
+        LOG.info('SCM_PUSH_REGISTER rejected reason=too_many_devices')
         raise ChatError('too_many_devices',409)
     upsert(conn,DEVICE,{'installation':installation},{'uid':uid,'session_hash':digest(token),'push_hash':digest(push),
         'push_token':push,'version_code':code,'updated':now})
     from party_android_push import fcm_configured, hms_configured
     ready = hms_configured() if provider == 'hms' else fcm_configured()
+    LOG.info('SCM_PUSH_REGISTER accepted provider=%s version=%s configured=%s', provider, code, ready)
     return {'ok':True,'push_delivery':provider+'_configured' if ready else 'not_configured'}
 
 
