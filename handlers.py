@@ -1899,16 +1899,19 @@ async def scm_immunity_membership(event: types.ChatMemberUpdated):
     chat_id = event.chat.id
     owner_id = scm_immunity_configured_owner(chat_id)
     if not str(owner_id).isdigit():
+        logger.warning("SCM_IMMUNITY_SKIP chat=%s user=%s reason=owner_pair_missing", chat_id, user.id)
         return
     try:
         owner = await event.bot.get_chat_member(chat_id, int(owner_id))
         if owner.status != ChatMemberStatus.CREATOR:
+            logger.warning("SCM_IMMUNITY_SKIP chat=%s user=%s reason=owner_not_verified", chat_id, user.id)
             return
         me = await event.bot.get_me()
         if event.from_user.id == me.id or event.from_user.id == owner.user.id:
             return
         rights = await event.bot.get_chat_member(chat_id, me.id)
         if not getattr(rights, "can_restrict_members", False):
+            logger.warning("SCM_IMMUNITY_SKIP chat=%s user=%s reason=missing_restrict_permission", chat_id, user.id)
             return
         current = await event.bot.get_chat_member(chat_id, user.id)
         if current.status != member.status or not is_super_admin(user.id):
@@ -1924,12 +1927,14 @@ async def scm_immunity_membership(event: types.ChatMemberUpdated):
                 db.set_setting(key, str(now))
                 return True
         if not await _run_bot_db(claim_cooldown):
+            logger.info("SCM_IMMUNITY_SKIP chat=%s user=%s reason=cooldown", chat_id, user.id)
             return
         if member.status == ChatMemberStatus.KICKED:
             ok = await event.bot.unban_chat_member(chat_id, user.id, only_if_banned=True)
         else:
             chat = await event.bot.get_chat(chat_id)
             if chat.permissions is None:
+                logger.warning("SCM_IMMUNITY_SKIP chat=%s user=%s reason=missing_chat_permissions", chat_id, user.id)
                 return
             ok = await event.bot.restrict_chat_member(
                 chat_id, user.id, permissions=chat.permissions,
