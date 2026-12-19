@@ -127,13 +127,26 @@ def handle(conn,md,uid,token,now,action,data):
         rows=conn.execute(select(K.c.kid,K.c.public_key).where(K.c.uid==peer,K.c.expires>now,active))
         return {'keys':[{'kid':r.kid,'public_key':encode(r.public_key)} for r in rows]}
     if action=='direct_pull':
-        rows=conn.execute(select(Q).where(Q.c.recipient==uid,Q.c.target==kid,Q.c.expires>now,
+        filters=[]
+        if 'peer' in data:
+            peer=target()
+            allowed(peer)
+            filters.extend([Q.c.sender==peer,Q.c.source==field('source',64)])
+        rows=conn.execute(select(Q).where(*filters,Q.c.recipient==uid,Q.c.target==kid,Q.c.expires>now,
             Q.c.state=='pending').order_by(Q.c.created,Q.c.nonce,Q.c.source).limit(4)).mappings()
         return {'packets':[dict(sender=r['sender'],source=r['source'],nonce=r['nonce'],
                                  payload=encode(r['payload'])) for r in rows]}
-    nonce=field('nonce',32)
     peer=target()
     allowed(peer)
+    if action=='direct_status' and 'nonces' in data:
+        nonces=data['nonces']
+        if not isinstance(nonces,list) or len(nonces)>100 or any(
+            not isinstance(v,str) or not re.fullmatch('[a-f0-9]{32}',v) for v in nonces):
+            raise ChatError('invalid_direct_id')
+        rows=conn.execute(select(Q.c.nonce,Q.c.state).where(Q.c.sender==uid,Q.c.source==kid,
+            Q.c.recipient==peer,Q.c.target==field('target',64),Q.c.nonce.in_(nonces),Q.c.expires>now))
+        return {'states':{r.nonce:r.state for r in rows}}
+    nonce=field('nonce',32)
     if action=='direct_ack':
         state=data.get('state')
         if state not in ('delivered','read'): raise ChatError('invalid_direct_state')

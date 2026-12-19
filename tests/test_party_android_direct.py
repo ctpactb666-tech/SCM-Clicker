@@ -35,7 +35,9 @@ class DirectTests(unittest.TestCase):
         for t in ('a','admin','c'):
             self.assertFalse(self.call(t,'pull')['packets'])
             with self.assertRaises(ChatError): self.call(t,'ack',**self.ack)
-        self.assertEqual(len(self.call('b','pull')['packets']),1)
+        self.assertEqual(len(self.call('b','pull',peer=1,source=self.k['a'])['packets']),1)
+        self.assertFalse(self.call('b','pull',peer=3,source=self.k['admin'])['packets'])
+        self.assertEqual(self.call('a','status',peer=2,target=self.k['b'],nonces=['a'*32])['states'],{'a'*32:'pending'})
         self.call('b','ack',**self.ack)
         with self.db.connect() as conn:
             self.assertIsNone(conn.execute(select(Q.c.payload)).one()[0])
