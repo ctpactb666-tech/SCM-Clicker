@@ -13,7 +13,11 @@ from sqlalchemy.orm import Session
 from party_android_profiles import install as install_profiles, upsert, normalize_avatar, PRESENCE_TTL
 
 
+import party_android_direct as direct
+
+
 def install(md):
+    direct.install(md)
     rooms = Table('party_chat_rooms', md,
         Column('id', String(64), primary_key=True), Column('title', String(100), nullable=False),
         Column('kind', String(12), nullable=False), Column('owner', BigInteger),
@@ -175,7 +179,7 @@ class Chat:
         with self.engine.begin() as conn:
             # Sync is strictly read-only: do not queue it behind other readers.
             # All mutations retain the existing exclusive transaction lock.
-            read_only = action in ('sync','chat_live_revision','chat_delta',
+            read_only = action in ('direct_keys','direct_pull','direct_status','direct_blocks') or action in ('sync','chat_live_revision','chat_delta',
                                    'notifications','notification_settings','realtime_state',
                                    'release_latest','update_gate','profile','messages','about_get','voice_get','voice_status')
             if conn.dialect.name == 'sqlite':
@@ -188,6 +192,8 @@ class Chat:
             staff = role in ('admin', 'superadmin')
             root = role == 'superadmin'
             now = self.clock()
+            if action in direct.ACTIONS:
+                return direct.handle(conn,ROOM.metadata,uid,token,now,action,data)
             if not read_only and not conn.scalar(select(ROOM.c.id).where(ROOM.c.id == 'scm')):
                 conn.execute(insert(ROOM).values(id='scm', title='SCM CHAT', kind='public', archived=False))
             def profile_meta(p):
@@ -720,13 +726,15 @@ def install_routes(app):
     from party_android_auth import enabled
     service = Chat(engine)
     actions = {'rooms','support','create','members','rename','archive','delete_room','archived_rooms','messages','send','voice_send','voice_get','voice_status','edit','delete','delete_many','reaction','pin','clear','mute','audit','heartbeat','profile','gender_set','avatar_set','avatar_get','avatar_remove','user_profile','room_details','room_avatar_set','room_avatar_get','mark_read','sync','chat_delta','notification_settings','notification_settings_set','notifications','notification_ack','device_register','device_unregister','release_latest','update_gate','update_publish','about_get','about_save','donation_submit','donation_review','donation_invoice','donation_comment','stars_invoice'}
+    actions.update(direct.ACTIONS)
+    direct.install_cleanup(app,engine,ROOM.metadata)
     async def endpoint(request):
         def response(data,status=200):
             return web.json_response(data,status=status,headers={'Cache-Control':'no-store'})
         if not enabled(): return response({'error':'unavailable'},503)
         action = request.match_info['action']
         if action not in actions: return response({'error':'unknown_action'},404)
-        max_size = 1000000 if action=='voice_send' else 360000 if action in ('avatar_set','room_avatar_set') else 16384
+        max_size = 140000 if action=="direct_put" else 1000000 if action=='voice_send' else 360000 if action in ('avatar_set','room_avatar_set') else 16384
         if request.content_length is None or request.content_length>max_size:
             return response({'error':'invalid_request'},400)
         auth = request.headers.get('Authorization','')
